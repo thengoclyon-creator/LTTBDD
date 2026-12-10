@@ -63,6 +63,8 @@ class FleetProvider extends ChangeNotifier {
   int? _trackingTripId;
   bool _isSimulating = false;
   List<TripTrackPoint> _activeTrackPoints = [];
+  List<LatLng> _snappedTrackPolyline = [];
+  bool _isSnappingTrack = false;
   StreamSubscription<Position>? _gpsSub;
   Timer? _simulationTimer;
   int _simulationIndex = 0;
@@ -84,6 +86,9 @@ class FleetProvider extends ChangeNotifier {
   bool get isTracking => _trackingTripId != null;
   bool get isSimulating => _isSimulating;
   List<TripTrackPoint> get activeTrackPoints => _activeTrackPoints;
+  List<LatLng> get activeDisplayPolyline => _snappedTrackPolyline.length >= 2
+      ? _snappedTrackPolyline
+      : _activeTrackPoints.map((e) => e.latLng).toList();
 
   Future<void> initialize() async {
     _isLoading = true;
@@ -96,7 +101,58 @@ class FleetProvider extends ChangeNotifier {
     await reloadAll();
     _isLoading = false;
     notifyListeners();
-    unawaited(_syncInitialCatalogToMySql());
+    unawaited(_hydrateAndSyncOnStartup());
+  }
+
+  Future<void> _hydrateAndSyncOnStartup() async {
+    for (final trip in List<Trip>.from(_trips)) {
+      if (trip.status != TripStatus.cancelled) {
+        await ensureRealRoadPolyline(trip);
+      }
+    }
+    await _syncInitialCatalogToMySql();
+  }
+
+  /// Đảm bảo chuyến đi có đường polyline bám theo đường phố thật từ OSRM
+  /// (thay thế đường nối thẳng giữa các waypoint trong dữ liệu mẫu hoặc lúc mất mạng).
+  Future<Trip> ensureRealRoadPolyline(Trip trip) async {
+    if (trip.waypoints.length < 2) return trip;
+    final looksLikeStraightLine =
+        trip.plannedPolyline.length <= trip.waypoints.length + 2;
+    if (!looksLikeStraightLine) return trip;
+
+    final route = await routingService.calculateOrderedRoute(trip.waypoints);
+    if (!route.usedOnlineOsrm || route.polyline.length <= trip.waypoints.length) {
+      return trip;
+    }
+
+    final vehicle = getVehicleById(trip.vehicleId);
+    final fuelVnd = CostCalculatorService.calculateFuelCost(
+      distanceKm: route.distanceKm,
+      consumptionPer100Km: vehicle?.fuelConsumptionPer100Km ?? 9.0,
+      fuelPricePerLiter: trip.fuelPricePerLiter,
+    ).fuelCostVnd;
+
+    final updated = trip.copyWith(
+      plannedPolyline: route.polyline,
+      plannedDistanceKm: route.distanceKm,
+      estimatedDurationMin: route.durationMinutes,
+      estimatedFuelCostVnd: fuelVnd,
+    );
+    await _db.updateTrip(updated);
+    final idx = _trips.indexWhere((t) => t.id == updated.id);
+    if (idx != -1) {
+      _trips[idx] = updated;
+      notifyListeners();
+    }
+    return updated;
+  }
+
+  Future<List<LatLng>> getRoadSnappedTrackForTrip(int tripId) async {
+    final points = await _db.getTrackPoints(tripId);
+    final raw = points.map((e) => e.latLng).toList();
+    if (raw.length < 2) return raw;
+    return routingService.snapTrackToRoad(raw);
   }
 
   Future<void> _syncInitialCatalogToMySql() async {
@@ -373,24 +429,39 @@ class FleetProvider extends ChangeNotifier {
       await startTrip(trip);
     }
 
-    _trackingTripId = trip.id;
+    final hydrated = await ensureRealRoadPolyline(trip);
+    _trackingTripId = hydrated.id;
     _isSimulating = false;
-    _activeTrackPoints = await _db.getTrackPoints(trip.id!);
+    _activeTrackPoints = await _db.getTrackPoints(hydrated.id!);
+    _snappedTrackPolyline = [];
+    unawaited(_refreshSnappedActiveTrack());
 
     if (check.position != null) {
-      await _recordPointForTrip(trip.id!, check.position!, 0);
+      await _recordPointForTrip(hydrated.id!, check.position!, 0);
     }
 
     _gpsSub = locationService
-        .getPositionStream(distanceFilterMeters: 20)
+        .getPositionStream(distanceFilterMeters: 8)
         .listen((pos) async {
-      if (_trackingTripId != trip.id) return;
+      if (_trackingTripId != hydrated.id) return;
+      // Lọc nhiễu GPS trong nhà / sai số > 45m để không vẽ vệt cắt chéo nhà
+      if (pos.accuracy > AppConstants.maxAcceptableGpsAccuracyMeters) return;
+
+      final candidate = LatLng(pos.latitude, pos.longitude);
+      if (_activeTrackPoints.isNotEmpty) {
+        final prev = _activeTrackPoints.last;
+        final dtSec =
+            DateTime.now().difference(prev.recordedAt).inMilliseconds / 1000.0;
+        final jumpMeters =
+            locationService.distanceMeters(prev.latLng, candidate);
+        if (dtSec > 0 && (jumpMeters / dtSec) > 45.0) {
+          // Nhảy > 162 km/h là nhiễu GPS tức thời
+          return;
+        }
+      }
+
       final speedKmh = (pos.speed >= 0 ? pos.speed : 0) * 3.6;
-      await _recordPointForTrip(
-        trip.id!,
-        LatLng(pos.latitude, pos.longitude),
-        speedKmh,
-      );
+      await _recordPointForTrip(hydrated.id!, candidate, speedKmh);
     });
 
     notifyListeners();
@@ -405,32 +476,35 @@ class FleetProvider extends ChangeNotifier {
       await startTrip(trip);
     }
 
+    final hydrated = await ensureRealRoadPolyline(trip);
     final routePoints = _buildDenseSimulationPath(
-      trip.plannedPolyline.isNotEmpty
-          ? trip.plannedPolyline
-          : trip.waypoints.map((w) => w.latLng).toList(),
+      hydrated.plannedPolyline.isNotEmpty
+          ? hydrated.plannedPolyline
+          : hydrated.waypoints.map((w) => w.latLng).toList(),
     );
     if (routePoints.isEmpty) return;
 
-    _trackingTripId = trip.id;
+    _trackingTripId = hydrated.id;
     _isSimulating = true;
-    _activeTrackPoints = await _db.getTrackPoints(trip.id!);
+    _activeTrackPoints = await _db.getTrackPoints(hydrated.id!);
+    _snappedTrackPolyline = _activeTrackPoints.map((e) => e.latLng).toList();
     _simulationIndex = 0;
 
     // Ghi nhận điểm đầu tiên ngay lập tức
-    await _recordPointForTrip(trip.id!, routePoints.first, 45);
+    await _recordPointForTrip(hydrated.id!, routePoints.first, 45);
     _simulationIndex = 1;
 
     _simulationTimer =
-        Timer.periodic(const Duration(milliseconds: 900), (timer) async {
-      if (_trackingTripId != trip.id || _simulationIndex >= routePoints.length) {
+        Timer.periodic(const Duration(milliseconds: 700), (timer) async {
+      if (_trackingTripId != hydrated.id ||
+          _simulationIndex >= routePoints.length) {
         timer.cancel();
         _isSimulating = false;
         notifyListeners();
         return;
       }
       final nextPoint = routePoints[_simulationIndex++];
-      await _recordPointForTrip(trip.id!, nextPoint, 48);
+      await _recordPointForTrip(hydrated.id!, nextPoint, 48);
     });
 
     notifyListeners();
@@ -443,6 +517,7 @@ class FleetProvider extends ChangeNotifier {
     _simulationTimer = null;
     _isSimulating = false;
     _trackingTripId = null;
+    _snappedTrackPolyline = [];
     notifyListeners();
   }
 
@@ -494,6 +569,12 @@ class FleetProvider extends ChangeNotifier {
     await _db.insertTrackPoint(track);
     _activeTrackPoints = [..._activeTrackPoints, track];
     _currentDevicePosition = point;
+
+    if (_isSimulating) {
+      _snappedTrackPolyline = _activeTrackPoints.map((e) => e.latLng).toList();
+    } else if (_activeTrackPoints.length >= 2) {
+      unawaited(_refreshSnappedActiveTrack());
+    }
 
     final tripIndex = _trips.indexWhere((t) => t.id == tripId);
     if (tripIndex == -1) {
@@ -597,15 +678,30 @@ class FleetProvider extends ChangeNotifier {
     }
   }
 
+  Future<void> _refreshSnappedActiveTrack() async {
+    if (_isSnappingTrack || _activeTrackPoints.length < 2) return;
+    _isSnappingTrack = true;
+    try {
+      final raw = _activeTrackPoints.map((e) => e.latLng).toList();
+      final snapped = await routingService.snapTrackToRoad(raw);
+      if (snapped.length >= 2 && _trackingTripId != null) {
+        _snappedTrackPolyline = snapped;
+        notifyListeners();
+      }
+    } finally {
+      _isSnappingTrack = false;
+    }
+  }
+
   List<LatLng> _buildDenseSimulationPath(List<LatLng> source) {
     if (source.length < 2) return source;
     final dense = <LatLng>[];
-    const stepMeters = 1200.0;
+    const stepMeters = 180.0;
     for (var i = 0; i < source.length - 1; i++) {
       final a = source[i];
       final b = source[i + 1];
       final dist = locationService.distanceMeters(a, b);
-      final steps = (dist / stepMeters).ceil().clamp(1, 20);
+      final steps = (dist / stepMeters).ceil().clamp(1, 25);
       for (var s = 0; s < steps; s++) {
         final t = s / steps;
         dense.add(
