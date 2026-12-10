@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/constants/app_constants.dart';
@@ -9,7 +8,8 @@ import '../../models/trip.dart';
 import '../../models/waypoint.dart';
 import '../../providers/fleet_provider.dart';
 import '../../services/cost_calculator_service.dart';
-import '../../widgets/osm_route_map.dart';
+import '../../widgets/fleet_header.dart';
+import '../map/route_optimizer_screen.dart';
 
 class TripFormScreen extends StatefulWidget {
   const TripFormScreen({super.key});
@@ -19,8 +19,6 @@ class TripFormScreen extends StatefulWidget {
 }
 
 class _TripFormScreenState extends State<TripFormScreen> {
-  final _formKey = GlobalKey<FormState>();
-  final _titleCtrl = TextEditingController();
   final _notesCtrl = TextEditingController();
   final _fuelPriceCtrl = TextEditingController(
     text: AppConstants.defaultGasolinePriceVnd.toStringAsFixed(0),
@@ -29,6 +27,7 @@ class _TripFormScreenState extends State<TripFormScreen> {
   int? _selectedVehicleId;
   int? _selectedDriverId;
   DateTime _scheduledAt = DateTime.now().add(const Duration(minutes: 30));
+  bool _isSaving = false;
 
   List<Waypoint> _waypoints = [
     Waypoint(
@@ -37,19 +36,16 @@ class _TripFormScreenState extends State<TripFormScreen> {
       longitude: AppConstants.presetLocations[0]['lng'] as double,
     ),
     Waypoint(
-      name: AppConstants.presetLocations[2]['name'] as String,
-      latitude: AppConstants.presetLocations[2]['lat'] as double,
-      longitude: AppConstants.presetLocations[2]['lng'] as double,
+      name: AppConstants.presetLocations[1]['name'] as String,
+      latitude: AppConstants.presetLocations[1]['lat'] as double,
+      longitude: AppConstants.presetLocations[1]['lng'] as double,
+    ),
+    Waypoint(
+      name: AppConstants.presetLocations[4]['name'] as String,
+      latitude: AppConstants.presetLocations[4]['lat'] as double,
+      longitude: AppConstants.presetLocations[4]['lng'] as double,
     ),
   ];
-
-  List<LatLng> _plannedPolyline = [];
-  double _plannedDistanceKm = 0;
-  double _estimatedDurationMin = 0;
-  double _estimatedTollVnd = 0;
-  double _estimatedFuelVnd = 0;
-  bool _isCalculating = false;
-  bool _isSaving = false;
 
   @override
   void initState() {
@@ -58,94 +54,27 @@ class _TripFormScreenState extends State<TripFormScreen> {
       final provider = context.read<FleetProvider>();
       if (provider.vehicles.isNotEmpty) {
         final v = provider.vehicles.first;
-        _selectedVehicleId = v.id;
-        _fuelPriceCtrl.text =
-            CostCalculatorService.defaultPriceForFuelType(v.fuelType)
-                .toStringAsFixed(0);
+        setState(() {
+          _selectedVehicleId = v.id;
+          _fuelPriceCtrl.text =
+              CostCalculatorService.defaultPriceForFuelType(v.fuelType)
+                  .toStringAsFixed(0);
+        });
       }
       if (provider.drivers.isNotEmpty) {
-        _selectedDriverId = provider.drivers.first.id;
+        setState(() => _selectedDriverId = provider.drivers.first.id);
       }
-      _recalculateRoute();
     });
   }
 
   @override
   void dispose() {
-    _titleCtrl.dispose();
     _notesCtrl.dispose();
     _fuelPriceCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _recalculateRoute({bool optimize = false}) async {
-    if (_waypoints.length < 2) return;
-    setState(() => _isCalculating = true);
-
-    final provider = context.read<FleetProvider>();
-    final vehicle = _selectedVehicleId != null
-        ? provider.getVehicleById(_selectedVehicleId!)
-        : null;
-
-    if (optimize) {
-      final opt = await provider.routingService.optimizeDeliveryRoute(
-        waypoints: _waypoints,
-        allTollStations: provider.tollStations,
-      );
-      _waypoints = opt.optimizedOrder;
-      _plannedPolyline = opt.optimizedRoute.polyline;
-      _plannedDistanceKm = opt.optimizedRoute.distanceKm;
-      _estimatedDurationMin = opt.optimizedRoute.durationMinutes;
-      _estimatedTollVnd = CostCalculatorService.calculateTotalTollFee(
-        stations: opt.optimizedTolls,
-        vehicleTollMultiplier: vehicle?.tollMultiplier ?? 1.0,
-      );
-      if (mounted && opt.savedDistanceKm > 0.1) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Đã tối ưu thứ tự giao hàng: tiết kiệm ${AppFormatters.km(opt.savedDistanceKm)}',
-            ),
-          ),
-        );
-      }
-    } else {
-      final route = await provider.routingService.calculateOrderedRoute(
-        _waypoints,
-      );
-      final tolls = provider.routingService.detectTollsAlongPolyline(
-        route.polyline,
-        provider.tollStations,
-      );
-      _plannedPolyline = route.polyline;
-      _plannedDistanceKm = route.distanceKm;
-      _estimatedDurationMin = route.durationMinutes;
-      _estimatedTollVnd = CostCalculatorService.calculateTotalTollFee(
-        stations: tolls,
-        vehicleTollMultiplier: vehicle?.tollMultiplier ?? 1.0,
-      );
-    }
-
-    _recalculateFuelOnly();
-    if (mounted) setState(() => _isCalculating = false);
-  }
-
-  void _recalculateFuelOnly() {
-    final provider = context.read<FleetProvider>();
-    final vehicle = _selectedVehicleId != null
-        ? provider.getVehicleById(_selectedVehicleId!)
-        : null;
-    final price = double.tryParse(_fuelPriceCtrl.text) ??
-        AppConstants.defaultGasolinePriceVnd;
-
-    _estimatedFuelVnd = CostCalculatorService.calculateFuelCost(
-      distanceKm: _plannedDistanceKm,
-      consumptionPer100Km: vehicle?.fuelConsumptionPer100Km ?? 9.0,
-      fuelPricePerLiter: price,
-    ).fuelCostVnd;
-  }
-
-  Future<void> _pickScheduleDateTime() async {
+  Future<void> _pickDate() async {
     final date = await showDatePicker(
       context: context,
       initialDate: _scheduledAt,
@@ -153,6 +82,18 @@ class _TripFormScreenState extends State<TripFormScreen> {
       lastDate: DateTime.now().add(const Duration(days: 365)),
     );
     if (date == null || !mounted) return;
+    setState(() {
+      _scheduledAt = DateTime(
+        date.year,
+        date.month,
+        date.day,
+        _scheduledAt.hour,
+        _scheduledAt.minute,
+      );
+    });
+  }
+
+  Future<void> _pickTime() async {
     final time = await showTimePicker(
       context: context,
       initialTime: TimeOfDay.fromDateTime(_scheduledAt),
@@ -160,30 +101,54 @@ class _TripFormScreenState extends State<TripFormScreen> {
     if (time == null || !mounted) return;
     setState(() {
       _scheduledAt = DateTime(
-        date.year,
-        date.month,
-        date.day,
+        _scheduledAt.year,
+        _scheduledAt.month,
+        _scheduledAt.day,
         time.hour,
         time.minute,
       );
     });
   }
 
-  Future<void> _addWaypointFromPreset() async {
+  Future<void> _pickLocation({int? replaceIndex}) async {
     final selected = await showModalBottomSheet<Map<String, dynamic>>(
       context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
       builder: (ctx) => ListView(
         shrinkWrap: true,
+        padding: const EdgeInsets.symmetric(vertical: 12),
         children: [
-          const ListTile(
+          ListTile(
             title: Text(
-              'Chọn điểm giao hàng mẫu',
-              style: TextStyle(fontWeight: FontWeight.bold),
+              replaceIndex == null
+                  ? 'Thêm điểm dừng giao hàng'
+                  : 'Chọn địa điểm',
+              style: const TextStyle(
+                fontWeight: FontWeight.w800,
+                color: AppTheme.textPrimary,
+              ),
             ),
           ),
           ...AppConstants.presetLocations.map((loc) => ListTile(
-                leading: const Icon(Icons.add_location_alt),
-                title: Text(loc['name'] as String),
+                leading: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: AppTheme.softGreenBg,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Icon(
+                    Icons.location_on_outlined,
+                    size: 18,
+                    color: AppTheme.softGreenText,
+                  ),
+                ),
+                title: Text(
+                  loc['name'] as String,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
                 subtitle: Text(
                   '${(loc['lat'] as double).toStringAsFixed(4)}, ${(loc['lng'] as double).toStringAsFixed(4)}',
                 ),
@@ -193,37 +158,22 @@ class _TripFormScreenState extends State<TripFormScreen> {
       ),
     );
 
-    if (selected != null) {
-      setState(() {
-        _waypoints = [
-          ..._waypoints,
-          Waypoint(
-            name: selected['name'] as String,
-            latitude: selected['lat'] as double,
-            longitude: selected['lng'] as double,
-          ),
-        ];
-      });
-      await _recalculateRoute();
-    }
-  }
-
-  void _addWaypointByMapTap(LatLng latLng) {
+    if (selected == null) return;
+    final wp = Waypoint(
+      name: selected['name'] as String,
+      latitude: selected['lat'] as double,
+      longitude: selected['lng'] as double,
+    );
     setState(() {
-      _waypoints = [
-        ..._waypoints,
-        Waypoint(
-          name: 'Điểm giao #${_waypoints.length}',
-          latitude: latLng.latitude,
-          longitude: latLng.longitude,
-        ),
-      ];
+      if (replaceIndex != null) {
+        _waypoints[replaceIndex] = wp;
+      } else {
+        _waypoints = [..._waypoints, wp];
+      }
     });
-    _recalculateRoute();
   }
 
-  Future<void> _saveTrip() async {
-    if (!_formKey.currentState!.validate()) return;
+  Future<void> _saveAndOpenOptimizer() async {
     if (_selectedVehicleId == null || _selectedDriverId == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Vui lòng chọn xe và tài xế.')),
@@ -232,257 +182,453 @@ class _TripFormScreenState extends State<TripFormScreen> {
     }
     if (_waypoints.length < 2) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Cần ít nhất 2 điểm (xuất phát & đến).')),
+        const SnackBar(content: Text('Cần ít nhất 2 điểm dừng.')),
       );
       return;
     }
 
     setState(() => _isSaving = true);
     final provider = context.read<FleetProvider>();
+    final vehicle = provider.getVehicleById(_selectedVehicleId!);
+    final fuelPrice = double.tryParse(_fuelPriceCtrl.text) ??
+        AppConstants.defaultGasolinePriceVnd;
+
+    final route = await provider.routingService.calculateOrderedRoute(_waypoints);
+    final tolls = provider.routingService.detectTollsAlongPolyline(
+      route.polyline,
+      provider.tollStations,
+    );
+    final tollVnd = CostCalculatorService.calculateTotalTollFee(
+      stations: tolls,
+      vehicleTollMultiplier: vehicle?.tollMultiplier ?? 1.0,
+    );
+    final fuelVnd = CostCalculatorService.calculateFuelCost(
+      distanceKm: route.distanceKm,
+      consumptionPer100Km: vehicle?.fuelConsumptionPer100Km ?? 9.0,
+      fuelPricePerLiter: fuelPrice,
+    ).fuelCostVnd;
+
     final code = 'CH-${1000 + provider.trips.length + 1}';
+    final startShort = _waypoints.first.name.split(',').first;
+    final endShort = _waypoints.last.name.split(',').first;
 
     final trip = Trip(
       code: code,
-      title: _titleCtrl.text.trim(),
+      title: '$startShort → $endShort',
       vehicleId: _selectedVehicleId!,
       driverId: _selectedDriverId!,
       scheduledAt: _scheduledAt,
       waypoints: _waypoints,
-      plannedPolyline: _plannedPolyline,
-      plannedDistanceKm: _plannedDistanceKm,
-      estimatedDurationMin: _estimatedDurationMin,
-      fuelPricePerLiter: double.tryParse(_fuelPriceCtrl.text) ?? 21500,
-      estimatedFuelCostVnd: _estimatedFuelVnd,
-      totalTollFeeVnd: _estimatedTollVnd,
+      plannedPolyline: route.polyline,
+      plannedDistanceKm: route.distanceKm,
+      estimatedDurationMin: route.durationMinutes,
+      fuelPricePerLiter: fuelPrice,
+      estimatedFuelCostVnd: fuelVnd,
+      totalTollFeeVnd: tollVnd,
       notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
     );
 
-    await provider.saveTrip(trip);
-    if (mounted) Navigator.pop(context);
+    final tripId = await provider.saveTrip(trip);
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+
+    await Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => RouteOptimizerScreen(tripId: tripId),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<FleetProvider>();
+    final nextCode = 'CH-${1000 + provider.trips.length + 1}';
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Lên lịch chuyến đi mới'),
-      ),
-      body: Form(
-        key: _formKey,
+      body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.only(bottom: 24),
           children: [
-            TextFormField(
-              controller: _titleCtrl,
-              decoration: const InputDecoration(
-                labelText: 'Tên / Mô tả chuyến hàng *',
-                hintText: 'VD: Giao hàng tuyến Bình Dương - Biên Hòa',
-              ),
-              validator: (v) =>
-                  v == null || v.trim().isEmpty ? 'Nhập tên chuyến' : null,
+            FleetHeader(
+              eyebrow: 'CHUYẾN ĐI MỚI',
+              title: 'Lên lịch chuyến',
+              onBack: () => Navigator.pop(context),
             ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: DropdownButtonFormField<int>(
-                    initialValue: _selectedVehicleId,
-                    decoration: const InputDecoration(labelText: 'Chọn xe *'),
-                    items: provider.vehicles
-                        .map((v) => DropdownMenuItem(
-                              value: v.id,
-                              child: Text('${v.plateNumber} (${v.name})'),
-                            ))
-                        .toList(),
-                    onChanged: (v) {
-                      setState(() {
-                        _selectedVehicleId = v;
-                        final vehicle =
-                            v != null ? provider.getVehicleById(v) : null;
-                        if (vehicle != null) {
-                          _fuelPriceCtrl.text =
-                              CostCalculatorService.defaultPriceForFuelType(
-                            vehicle.fuelType,
-                          ).toStringAsFixed(0);
-                        }
-                      });
-                      _recalculateRoute();
-                    },
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: DropdownButtonFormField<int>(
-                    initialValue: _selectedDriverId,
-                    decoration: const InputDecoration(labelText: 'Chọn tài xế *'),
-                    items: provider.drivers
-                        .map((d) => DropdownMenuItem(
-                              value: d.id,
-                              child: Text(d.fullName),
-                            ))
-                        .toList(),
-                    onChanged: (v) => setState(() => _selectedDriverId = v),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                Expanded(
-                  child: InkWell(
-                    onTap: _pickScheduleDateTime,
-                    child: InputDecorator(
-                      decoration: const InputDecoration(
-                        labelText: 'Thời gian khởi hành',
-                        prefixIcon: Icon(Icons.calendar_today),
-                      ),
-                      child: Text(AppFormatters.dateTime(_scheduledAt)),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Card 01 / Hành trình (giống Figma 03)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(17),
                     ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: TextFormField(
-                    controller: _fuelPriceCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(
-                      labelText: 'Giá xăng/dầu (đ/L)',
-                    ),
-                    onChanged: (_) => setState(_recalculateFuelOnly),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-
-            // Bản đồ chọn điểm & xem lộ trình
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                const Text(
-                  'Điểm dừng (chạm bản đồ để thêm)',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-                ),
-                Row(
-                  children: [
-                    TextButton.icon(
-                      onPressed: _addWaypointFromPreset,
-                      icon: const Icon(Icons.add_location),
-                      label: const Text('Điểm mẫu'),
-                    ),
-                    FilledButton.tonalIcon(
-                      onPressed: _isCalculating
-                          ? null
-                          : () => _recalculateRoute(optimize: true),
-                      icon: const Icon(Icons.auto_fix_high),
-                      label: const Text('Tối ưu'),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              height: 220,
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: OsmRouteMap(
-                  waypoints: _waypoints,
-                  plannedPolyline: _plannedPolyline,
-                  tollStations: provider.tollStations,
-                  onMapTap: _addWaypointByMapTap,
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-
-            ..._waypoints.asMap().entries.map((entry) {
-              final i = entry.key;
-              final w = entry.value;
-              return Card(
-                margin: const EdgeInsets.only(bottom: 6),
-                child: ListTile(
-                  dense: true,
-                  leading: CircleAvatar(
-                    radius: 14,
-                    backgroundColor:
-                        i == 0 ? AppTheme.secondaryColor : AppTheme.primaryColor,
-                    child: Text(
-                      i == 0 ? 'XP' : '${i + 1}',
-                      style: const TextStyle(color: Colors.white, fontSize: 11),
-                    ),
-                  ),
-                  title: Text(w.name),
-                  subtitle: Text(
-                    '${w.latitude.toStringAsFixed(4)}, ${w.longitude.toStringAsFixed(4)}',
-                  ),
-                  trailing: _waypoints.length > 2
-                      ? IconButton(
-                          icon: const Icon(Icons.close, size: 18),
-                          onPressed: () {
-                            setState(() => _waypoints.removeAt(i));
-                            _recalculateRoute();
-                          },
-                        )
-                      : null,
-                ),
-              );
-            }),
-
-            const SizedBox(height: 12),
-            Card(
-              color: Colors.blue.shade50,
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'Dự toán chuyến đi',
-                          style: TextStyle(fontWeight: FontWeight.bold),
-                        ),
-                        if (_isCalculating)
-                          const SizedBox(
-                            width: 16,
-                            height: 16,
-                            child: CircularProgressIndicator(strokeWidth: 2),
+                          '01 / Hành trình',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.textPrimary,
                           ),
+                        ),
+                        const SizedBox(height: 12),
+                        ..._waypoints.asMap().entries.map((entry) {
+                          final i = entry.key;
+                          final w = entry.value;
+                          final label = i == 0
+                              ? 'Điểm xuất phát'
+                              : (i == _waypoints.length - 1
+                                  ? 'Điểm giao cuối'
+                                  : 'Điểm giao $i');
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  label,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.textMuted,
+                                  ),
+                                ),
+                                const SizedBox(height: 5),
+                                Material(
+                                  color: AppTheme.background,
+                                  borderRadius: BorderRadius.circular(9),
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(9),
+                                    onTap: () => _pickLocation(replaceIndex: i),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(10),
+                                      child: Row(
+                                        children: [
+                                          const Icon(
+                                            Icons.location_on_outlined,
+                                            size: 16,
+                                            color: AppTheme.textEyebrow,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Expanded(
+                                            child: Text(
+                                              w.name,
+                                              style: const TextStyle(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w500,
+                                                color: AppTheme.textPrimary,
+                                              ),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                          if (_waypoints.length > 2)
+                                            InkWell(
+                                              onTap: () => setState(
+                                                () => _waypoints.removeAt(i),
+                                              ),
+                                              child: const Icon(
+                                                Icons.close_rounded,
+                                                size: 16,
+                                                color: AppTheme.textMuted,
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        }),
+                        InkWell(
+                          onTap: () => _pickLocation(),
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 4),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.add_rounded,
+                                  size: 16,
+                                  color: AppTheme.textEyebrow,
+                                ),
+                                SizedBox(width: 5),
+                                Text(
+                                  'Thêm điểm dừng',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.textEyebrow,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       ],
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      '• Quãng đường dự kiến: ${AppFormatters.km(_plannedDistanceKm)} (${AppFormatters.durationMinutes(_estimatedDurationMin)})\n'
-                      '• Chi phí xăng/dầu dự kiến: ${AppFormatters.vnd(_estimatedFuelVnd)}\n'
-                      '• Lộ phí qua trạm ước tính: ${AppFormatters.vnd(_estimatedTollVnd)}',
+                  ),
+                  const SizedBox(height: 13),
+
+                  // Card 02 / Lịch & phân công (giống Figma 03)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(17),
                     ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _notesCtrl,
-              maxLines: 2,
-              decoration: const InputDecoration(labelText: 'Ghi chú cho tài xế'),
-            ),
-            const SizedBox(height: 18),
-            FilledButton.icon(
-              onPressed: _isSaving ? null : _saveTrip,
-              icon: const Icon(Icons.save),
-              label: Text(_isSaving ? 'Đang lưu...' : 'Lưu lịch chuyến đi'),
-              style: FilledButton.styleFrom(
-                minimumSize: const Size.fromHeight(48),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          '02 / Lịch & phân công',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                            color: AppTheme.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _FieldPickerBox(
+                                label: 'Ngày khởi hành',
+                                icon: Icons.calendar_today_outlined,
+                                value: AppFormatters.date(_scheduledAt),
+                                onTap: _pickDate,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: _FieldPickerBox(
+                                label: 'Giờ',
+                                icon: Icons.access_time_rounded,
+                                value: AppFormatters.time(_scheduledAt),
+                                onTap: _pickTime,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Xe đã chọn',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.textMuted,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        DropdownButtonFormField<int>(
+                          initialValue: _selectedVehicleId,
+                          icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                          decoration: const InputDecoration(
+                            prefixIcon: Icon(
+                              Icons.local_shipping_outlined,
+                              size: 17,
+                              color: AppTheme.textEyebrow,
+                            ),
+                          ),
+                          items: provider.vehicles
+                              .map((v) => DropdownMenuItem(
+                                    value: v.id,
+                                    child: Text(
+                                      '${v.plateNumber}  ·  ${v.vehicleType}',
+                                      style: const TextStyle(fontSize: 12.5),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ))
+                              .toList(),
+                          onChanged: (v) {
+                            setState(() {
+                              _selectedVehicleId = v;
+                              final vehicle = v != null
+                                  ? provider.getVehicleById(v)
+                                  : null;
+                              if (vehicle != null) {
+                                _fuelPriceCtrl.text =
+                                    CostCalculatorService
+                                        .defaultPriceForFuelType(
+                                  vehicle.fuelType,
+                                ).toStringAsFixed(0);
+                              }
+                            });
+                          },
+                        ),
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Tài xế đã chọn',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.textMuted,
+                          ),
+                        ),
+                        const SizedBox(height: 5),
+                        DropdownButtonFormField<int>(
+                          initialValue: _selectedDriverId,
+                          icon: const Icon(Icons.keyboard_arrow_down_rounded),
+                          decoration: const InputDecoration(
+                            prefixIcon: Icon(
+                              Icons.person_outline_rounded,
+                              size: 17,
+                              color: AppTheme.textEyebrow,
+                            ),
+                          ),
+                          items: provider.drivers
+                              .map((d) => DropdownMenuItem(
+                                    value: d.id,
+                                    child: Text(
+                                      '${d.fullName}  ·  ${d.status.label}',
+                                      style: const TextStyle(fontSize: 12.5),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ))
+                              .toList(),
+                          onChanged: (v) =>
+                              setState(() => _selectedDriverId = v),
+                        ),
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _fuelPriceCtrl,
+                                keyboardType: TextInputType.number,
+                                style: const TextStyle(fontSize: 12.5),
+                                decoration: const InputDecoration(
+                                  labelText: 'Giá xăng/dầu (đ/L)',
+                                  labelStyle: TextStyle(fontSize: 11.5),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: TextField(
+                                controller: _notesCtrl,
+                                style: const TextStyle(fontSize: 12.5),
+                                decoration: const InputDecoration(
+                                  labelText: 'Ghi chú',
+                                  labelStyle: TextStyle(fontSize: 11.5),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+
+                  // CTA chính màu #D9FB88 theo Figma 03
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: FilledButton.icon(
+                      onPressed: _isSaving ? null : _saveAndOpenOptimizer,
+                      icon: _isSaving
+                          ? const SizedBox(
+                              width: 17,
+                              height: 17,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: AppTheme.textPrimary,
+                              ),
+                            )
+                          : const Icon(Icons.alt_route_rounded, size: 19),
+                      label: Text(
+                        _isSaving
+                            ? 'Đang tính lộ trình...'
+                            : 'Lưu lịch & xem lộ trình',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'Bản xem trước của chuyến #$nextCode',
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w500,
+                      color: AppTheme.textMuted,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
         ),
       ),
+    );
+  }
+}
+
+class _FieldPickerBox extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final String value;
+  final VoidCallback onTap;
+
+  const _FieldPickerBox({
+    required this.label,
+    required this.icon,
+    required this.value,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: AppTheme.textMuted,
+          ),
+        ),
+        const SizedBox(height: 5),
+        Material(
+          color: AppTheme.background,
+          borderRadius: BorderRadius.circular(9),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(9),
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.all(10),
+              child: Row(
+                children: [
+                  Icon(icon, size: 16, color: AppTheme.textEyebrow),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      value,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w500,
+                        color: AppTheme.textPrimary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

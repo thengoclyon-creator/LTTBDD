@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../widgets/fleet_bottom_nav.dart';
 import 'analytics/analytics_screen.dart';
 import 'dashboard/dashboard_screen.dart';
 import 'fleet/fleet_management_screen.dart';
-import 'map/route_optimizer_screen.dart';
+import 'map/gps_map_screen.dart';
 import 'trips/trips_screen.dart';
 
 class HomeShell extends StatefulWidget {
@@ -15,17 +16,29 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   int _selectedIndex = 0;
+  int? _focusedTripId;
 
-  void _navigateToTab(int index) {
-    setState(() => _selectedIndex = index);
+  void _navigateToTab(int index, {int? tripId}) {
+    setState(() {
+      _selectedIndex = index;
+      if (tripId != null) {
+        _focusedTripId = tripId;
+      }
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final pages = [
-      DashboardScreen(onNavigateTab: _navigateToTab),
-      const TripsScreen(),
-      const RouteOptimizerScreen(),
+      DashboardScreen(
+        onNavigateTab: (index) => _navigateToTab(index),
+        onOpenTripMap: (tripId) => _navigateToTab(1, tripId: tripId),
+      ),
+      GpsMapScreen(focusedTripId: _focusedTripId),
+      TripsScreen(
+        onNavigateTab: (index) => _navigateToTab(index),
+        onOpenTripMap: (tripId) => _navigateToTab(1, tripId: tripId),
+      ),
       const FleetManagementScreen(),
       const AnalyticsScreen(),
     ];
@@ -35,37 +48,9 @@ class _HomeShellState extends State<HomeShell> {
         index: _selectedIndex,
         children: pages,
       ),
-      bottomNavigationBar: NavigationBar(
+      bottomNavigationBar: FleetBottomNav(
         selectedIndex: _selectedIndex,
-        onDestinationSelected: _navigateToTab,
-        labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.dashboard_outlined),
-            selectedIcon: Icon(Icons.dashboard),
-            label: 'Tổng quan',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.route_outlined),
-            selectedIcon: Icon(Icons.route),
-            label: 'Chuyến đi',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.map_outlined),
-            selectedIcon: Icon(Icons.map),
-            label: 'Tối ưu',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.local_shipping_outlined),
-            selectedIcon: Icon(Icons.local_shipping),
-            label: 'Đội xe',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.bar_chart_outlined),
-            selectedIcon: Icon(Icons.bar_chart),
-            label: 'Chi phí',
-          ),
-        ],
+        onSelect: (index) => _navigateToTab(index),
       ),
     );
   }

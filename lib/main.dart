@@ -18,7 +18,7 @@ class FleetDeliveryApp extends StatelessWidget {
     return ChangeNotifierProvider(
       create: (_) => FleetProvider()..initialize(),
       child: MaterialApp(
-        title: 'FleetTrack VN',
+        title: 'FleetGo',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.lightTheme,
         home: const HomeShell(),

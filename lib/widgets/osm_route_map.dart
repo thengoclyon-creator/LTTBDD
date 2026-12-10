@@ -3,10 +3,11 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../core/constants/app_constants.dart';
+import '../core/theme/app_theme.dart';
 import '../models/toll_station.dart';
 import '../models/waypoint.dart';
 
-class OsmRouteMap extends StatelessWidget {
+class OsmRouteMap extends StatefulWidget {
   final List<Waypoint> waypoints;
   final List<LatLng> plannedPolyline;
   final List<LatLng> secondaryPolyline;
@@ -14,9 +15,13 @@ class OsmRouteMap extends StatelessWidget {
   final List<TollStation> tollStations;
   final Set<int> highlightedTollIds;
   final LatLng? currentPosition;
+  final String? activeVehiclePlate;
   final void Function(LatLng)? onMapTap;
   final MapController? mapController;
   final double initialZoom;
+  final bool showZoomControls;
+  final String? topRightBadge;
+  final String? bottomLeftBadge;
 
   const OsmRouteMap({
     super.key,
@@ -27,173 +32,359 @@ class OsmRouteMap extends StatelessWidget {
     this.tollStations = const [],
     this.highlightedTollIds = const {},
     this.currentPosition,
+    this.activeVehiclePlate,
     this.onMapTap,
     this.mapController,
     this.initialZoom = 11.0,
+    this.showZoomControls = true,
+    this.topRightBadge,
+    this.bottomLeftBadge,
   });
 
+  @override
+  State<OsmRouteMap> createState() => _OsmRouteMapState();
+}
+
+class _OsmRouteMapState extends State<OsmRouteMap> {
+  late final MapController _internalController;
+  double _currentZoom = 11.0;
+
+  MapController get _controller => widget.mapController ?? _internalController;
+
+  @override
+  void initState() {
+    super.initState();
+    _internalController = MapController();
+    _currentZoom = widget.initialZoom;
+  }
+
   LatLng _computeCenter() {
-    if (currentPosition != null) return currentPosition!;
-    if (waypoints.isNotEmpty) return waypoints.first.latLng;
-    if (plannedPolyline.isNotEmpty) return plannedPolyline.first;
+    if (widget.currentPosition != null) return widget.currentPosition!;
+    if (widget.waypoints.isNotEmpty) return widget.waypoints.first.latLng;
+    if (widget.plannedPolyline.isNotEmpty) return widget.plannedPolyline.first;
     return AppConstants.defaultMapCenter;
+  }
+
+  void _zoomBy(double delta) {
+    final next = (_currentZoom + delta).clamp(5.0, 18.5);
+    setState(() => _currentZoom = next);
+    _controller.move(_controller.camera.center, next);
   }
 
   @override
   Widget build(BuildContext context) {
-    return FlutterMap(
-      mapController: mapController,
-      options: MapOptions(
-        initialCenter: _computeCenter(),
-        initialZoom: initialZoom,
-        maxZoom: 18.5,
-        minZoom: 5.0,
-        onTap: onMapTap != null ? (_, latLng) => onMapTap!(latLng) : null,
-      ),
+    return Stack(
       children: [
-        TileLayer(
-          urlTemplate: AppConstants.osmTileUrl,
-          userAgentPackageName: AppConstants.userAgentPackageName,
-          maxNativeZoom: 19,
-        ),
-        PolylineLayer(
-          polylines: [
-            if (secondaryPolyline.length >= 2)
-              Polyline(
-                points: secondaryPolyline,
-                color: Colors.grey.shade600,
-                strokeWidth: 4.0,
-                pattern: const StrokePattern.dotted(),
+        FlutterMap(
+          mapController: _controller,
+          options: MapOptions(
+            initialCenter: _computeCenter(),
+            initialZoom: widget.initialZoom,
+            maxZoom: 18.5,
+            minZoom: 5.0,
+            onPositionChanged: (camera, _) {
+              _currentZoom = camera.zoom;
+            },
+            onTap: widget.onMapTap != null
+                ? (_, latLng) => widget.onMapTap!(latLng)
+                : null,
+          ),
+          children: [
+            TileLayer(
+              urlTemplate: AppConstants.osmTileUrl,
+              userAgentPackageName: AppConstants.userAgentPackageName,
+              maxNativeZoom: 19,
+            ),
+            // Vòng bán kính phát hiện trạm BOT (theo thiết kế màn hình 05)
+            if (widget.tollStations.isNotEmpty)
+              CircleLayer(
+                circles: widget.tollStations.map((station) {
+                  final isHighlighted = station.id != null &&
+                      widget.highlightedTollIds.contains(station.id);
+                  return CircleMarker(
+                    point: station.latLng,
+                    radius: AppConstants.tollDetectionRadiusMeters,
+                    useRadiusInMeter: true,
+                    color: (isHighlighted
+                            ? AppTheme.accentAmber
+                            : Colors.amber.shade400)
+                        .withValues(alpha: isHighlighted ? 0.22 : 0.08),
+                    borderColor: isHighlighted
+                        ? const Color(0xFFB45309)
+                        : Colors.amber.shade700.withValues(alpha: 0.45),
+                    borderStrokeWidth: isHighlighted ? 1.8 : 1.0,
+                  );
+                }).toList(),
               ),
-            if (plannedPolyline.length >= 2)
-              Polyline(
-                points: plannedPolyline,
-                color: const Color(0xFF0F4C81),
-                strokeWidth: 4.5,
-              ),
-            if (trackedPolyline.length >= 2)
-              Polyline(
-                points: trackedPolyline,
-                color: const Color(0xFF16A34A),
-                strokeWidth: 5.0,
-              ),
-          ],
-        ),
-        MarkerLayer(
-          markers: [
-            // Trạm thu phí
-            ...tollStations.map((station) {
-              final isHighlighted =
-                  station.id != null && highlightedTollIds.contains(station.id);
-              return Marker(
-                point: station.latLng,
-                width: 36,
-                height: 36,
-                child: Tooltip(
-                  message: '${station.name} (${station.baseFeeVnd.round()}đ)',
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: isHighlighted
-                          ? Colors.orange.shade700
-                          : Colors.amber.shade100,
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: isHighlighted ? Colors.white : Colors.orange,
-                        width: 2,
-                      ),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Colors.black26,
-                          blurRadius: 3,
-                        ),
-                      ],
-                    ),
-                    child: Icon(
-                      Icons.toll,
-                      size: 18,
-                      color: isHighlighted ? Colors.white : Colors.orange.shade900,
-                    ),
+            PolylineLayer(
+              polylines: [
+                if (widget.secondaryPolyline.length >= 2)
+                  Polyline(
+                    points: widget.secondaryPolyline,
+                    color: const Color(0xFF7D8E84),
+                    strokeWidth: 4.0,
+                    pattern: const StrokePattern.dotted(spacingFactor: 1.6),
                   ),
-                ),
-              );
-            }),
+                if (widget.plannedPolyline.length >= 2)
+                  Polyline(
+                    points: widget.plannedPolyline,
+                    color: AppTheme.forestDark,
+                    strokeWidth: 4.8,
+                  ),
+                if (widget.trackedPolyline.length >= 2)
+                  Polyline(
+                    points: widget.trackedPolyline,
+                    color: const Color(0xFF285A3D),
+                    strokeWidth: 5.2,
+                  ),
+              ],
+            ),
+            MarkerLayer(
+              markers: [
+                // Trạm thu phí BOT
+                ...widget.tollStations.map((station) {
+                  final isHighlighted = station.id != null &&
+                      widget.highlightedTollIds.contains(station.id);
+                  return Marker(
+                    point: station.latLng,
+                    width: isHighlighted ? 96 : 36,
+                    height: isHighlighted ? 34 : 36,
+                    child: Tooltip(
+                      message:
+                          '${station.name} (${station.baseFeeVnd.round()}đ)',
+                      child: isHighlighted
+                          ? Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: AppTheme.amberBg,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                    color: const Color(0xFFD97706), width: 1.2),
+                                boxShadow: const [
+                                  BoxShadow(
+                                      color: Colors.black12, blurRadius: 3),
+                                ],
+                              ),
+                              child: const Center(
+                                child: Text(
+                                  'TRẠM BOT',
+                                  style: TextStyle(
+                                    color: AppTheme.amberText,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                            )
+                          : Container(
+                              decoration: BoxDecoration(
+                                color: AppTheme.amberBg,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                    color: const Color(0xFFD97706), width: 1.5),
+                              ),
+                              child: const Icon(
+                                Icons.toll,
+                                size: 17,
+                                color: AppTheme.amberText,
+                              ),
+                            ),
+                    ),
+                  );
+                }),
 
-            // Điểm giao hàng (Waypoints)
-            ...waypoints.asMap().entries.map((entry) {
-              final index = entry.key;
-              final wp = entry.value;
-              final isStart = index == 0;
-              final markerColor = isStart
-                  ? Colors.teal.shade700
-                  : (wp.isCompleted ? Colors.green.shade700 : Colors.red.shade600);
-              return Marker(
-                point: wp.latLng,
-                width: 40,
-                height: 44,
-                alignment: Alignment.topCenter,
-                child: Tooltip(
-                  message: '${index + 1}. ${wp.name}',
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
+                // Các điểm giao hàng đánh số 1, 2, 3... theo thiết kế Figma
+                ...widget.waypoints.asMap().entries.map((entry) {
+                  final index = entry.key;
+                  final wp = entry.value;
+                  return Marker(
+                    point: wp.latLng,
+                    width: 30,
+                    height: 30,
+                    child: Tooltip(
+                      message: '${index + 1}. ${wp.name}',
+                      child: Container(
                         decoration: BoxDecoration(
-                          color: markerColor,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: Colors.white, width: 1.5),
+                          color: wp.isCompleted
+                              ? AppTheme.softGreenText
+                              : AppTheme.forestDark,
+                          shape: BoxShape.circle,
+                          border: Border.all(color: Colors.white, width: 2.2),
+                          boxShadow: const [
+                            BoxShadow(color: Colors.black26, blurRadius: 4),
+                          ],
                         ),
-                        child: Text(
-                          isStart ? 'XP' : '${index + 1}',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.bold,
+                        child: Center(
+                          child: Text(
+                            '${index + 1}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
                         ),
                       ),
-                      Icon(
-                        Icons.location_on,
-                        color: markerColor,
-                        size: 20,
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }),
+                    ),
+                  );
+                }),
 
-            // Vị trí xe / người dùng hiện tại
-            if (currentPosition != null)
-              Marker(
-                point: currentPosition!,
-                width: 42,
-                height: 42,
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: Colors.blue.shade600,
-                    shape: BoxShape.circle,
-                    border: Border.all(color: Colors.white, width: 3),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Colors.black38,
-                        blurRadius: 6,
-                      ),
-                    ],
+                // Vị trí xe / tài xế hiện tại + nhãn biển số (màn hình 05)
+                if (widget.currentPosition != null)
+                  Marker(
+                    point: widget.currentPosition!,
+                    width: widget.activeVehiclePlate != null ? 140 : 34,
+                    height: 34,
+                    alignment: Alignment.centerLeft,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: AppTheme.softGreenText,
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 2.5),
+                            boxShadow: const [
+                              BoxShadow(color: Colors.black26, blurRadius: 5),
+                            ],
+                          ),
+                          child: const Icon(
+                            Icons.navigation_rounded,
+                            color: Colors.white,
+                            size: 14,
+                          ),
+                        ),
+                        if (widget.activeVehiclePlate != null) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: AppTheme.forestDark,
+                              borderRadius: BorderRadius.circular(8),
+                              boxShadow: const [
+                                BoxShadow(color: Colors.black26, blurRadius: 4),
+                              ],
+                            ),
+                            child: Text(
+                              widget.activeVehiclePlate!,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
-                  child: const Icon(
-                    Icons.local_shipping,
-                    color: Colors.white,
-                    size: 20,
-                  ),
-                ),
-              ),
+              ],
+            ),
           ],
         ),
+
+        // Chip chú thích góc trên phải ("SƠ ĐỒ TUYẾN")
+        if (widget.topRightBadge != null)
+          Positioned(
+            top: 10,
+            right: 10,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                boxShadow: const [
+                  BoxShadow(color: Colors.black12, blurRadius: 4),
+                ],
+              ),
+              child: Text(
+                widget.topRightBadge!,
+                style: const TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w800,
+                  color: AppTheme.textPrimary,
+                ),
+              ),
+            ),
+          ),
+
+        // Chip tham chiếu góc dưới trái ("QL 1A" / OSM)
+        if (widget.bottomLeftBadge != null)
+          Positioned(
+            bottom: 10,
+            left: 10,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(8),
+                boxShadow: const [
+                  BoxShadow(color: Colors.black12, blurRadius: 4),
+                ],
+              ),
+              child: Text(
+                widget.bottomLeftBadge!,
+                style: const TextStyle(
+                  fontSize: 9.5,
+                  fontWeight: FontWeight.w800,
+                  color: AppTheme.textPrimary,
+                ),
+              ),
+            ),
+          ),
+
+        // Nút + / - zoom góc dưới phải (theo màn hình 05)
+        if (widget.showZoomControls)
+          Positioned(
+            bottom: 10,
+            right: 10,
+            child: Column(
+              children: [
+                _MapZoomButton(label: '+', onTap: () => _zoomBy(1.0)),
+                const SizedBox(height: 6),
+                _MapZoomButton(label: '−', onTap: () => _zoomBy(-1.0)),
+              ],
+            ),
+          ),
       ],
+    );
+  }
+}
+
+class _MapZoomButton extends StatelessWidget {
+  final String label;
+  final VoidCallback onTap;
+
+  const _MapZoomButton({required this.label, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(8),
+      elevation: 2,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        onTap: onTap,
+        child: SizedBox(
+          width: 28,
+          height: 28,
+          child: Center(
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
+                color: AppTheme.textPrimary,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
