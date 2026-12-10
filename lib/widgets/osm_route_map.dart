@@ -58,12 +58,39 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
     _currentZoom = widget.initialZoom;
   }
 
-  LatLng _computeCenter() {
-    if (widget.currentPosition != null) return widget.currentPosition!;
-    if (widget.waypoints.isNotEmpty) return widget.waypoints.first.latLng;
-    if (widget.plannedPolyline.isNotEmpty) return widget.plannedPolyline.first;
+  @override
+  void didUpdateWidget(covariant OsmRouteMap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldStart =
+        oldWidget.waypoints.isNotEmpty ? oldWidget.waypoints.first.latLng : null;
+    final newStart =
+        widget.waypoints.isNotEmpty ? widget.waypoints.first.latLng : null;
+    final tripChanged = oldStart != newStart;
+    final oldCenter = _centerFrom(oldWidget);
+    final newCenter = _computeCenter();
+    final movedFar = const Distance().as(
+          LengthUnit.Kilometer,
+          oldCenter,
+          newCenter,
+        ) >
+        50.0;
+    if (tripChanged || movedFar) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _controller.move(newCenter, _currentZoom);
+        }
+      });
+    }
+  }
+
+  LatLng _centerFrom(OsmRouteMap w) {
+    if (w.currentPosition != null) return w.currentPosition!;
+    if (w.waypoints.isNotEmpty) return w.waypoints.first.latLng;
+    if (w.plannedPolyline.isNotEmpty) return w.plannedPolyline.first;
     return AppConstants.defaultMapCenter;
   }
+
+  LatLng _computeCenter() => _centerFrom(widget);
 
   void _zoomBy(double delta) {
     final next = (_currentZoom + delta).clamp(5.0, 18.5);

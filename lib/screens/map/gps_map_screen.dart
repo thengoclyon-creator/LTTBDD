@@ -99,12 +99,17 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
             final trackedCount = isTrackingThis
                 ? provider.activeTrackPoints.length
                 : _savedRoadTrack.length;
+            final devicePos = provider.currentDevicePosition;
+            final safeDevicePos = (devicePos != null &&
+                    provider.isPositionReasonableForTrip(devicePos, trip))
+                ? devicePos
+                : null;
             final currentPos = isTrackingThis &&
                     provider.activeTrackPoints.isNotEmpty
                 ? provider.activeTrackPoints.last.latLng
                 : (trackedLatLngs.isNotEmpty
                     ? trackedLatLngs.last
-                    : (provider.currentDevicePosition ??
+                    : (safeDevicePos ??
                         (trip.waypoints.isNotEmpty
                             ? trip.waypoints.first.latLng
                             : null)));
@@ -122,8 +127,11 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                   trailing: provider.trips.length > 1
                       ? PopupMenuButton<int>(
                           tooltip: 'Đổi chuyến đang xem',
-                          onSelected: (id) =>
-                              setState(() => _selectedTripId = id),
+                          onSelected: (id) => setState(() {
+                            _selectedTripId = id;
+                            _hydratedTripId = null;
+                            _savedRoadTrack = [];
+                          }),
                           itemBuilder: (_) => provider.trips
                               .map((t) => PopupMenuItem(
                                     value: t.id,

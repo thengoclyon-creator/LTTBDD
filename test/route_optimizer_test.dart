@@ -1,4 +1,7 @@
+import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:fleet_delivery_app/models/toll_station.dart';
 import 'package:fleet_delivery_app/models/waypoint.dart';
@@ -50,6 +53,45 @@ void main() {
       final matched = routing.detectTollsAlongPolyline(polyline, stations);
       expect(matched.length, 1);
       expect(matched.first.name, 'Trạm Long Phước');
+    });
+
+    test('snapTrackToRoad loại bỏ điểm GPS nhảy xa (máy ảo Mỹ) và khớp đường OSRM',
+        () async {
+      final client = MockClient((req) async {
+        expect(req.url.path, contains('/match/v1/driving/'));
+        // Đảm bảo tọa độ Mountain View (-122.084, 37.422) đã bị loại trước khi gọi OSRM
+        expect(req.url.toString(), isNot(contains('-122.084')));
+        return http.Response(
+          jsonEncode({
+            'code': 'Ok',
+            'matchings': [
+              {
+                'geometry': {
+                  'coordinates': [
+                    [106.7009, 10.7769],
+                    [106.7050, 10.7810],
+                    [106.7100, 10.7860],
+                  ],
+                },
+              },
+            ],
+          }),
+          200,
+        );
+      });
+
+      final mockedRouting = RoutingService(client: client);
+      final rawTrack = [
+        const LatLng(37.4219983, -122.084), // Tọa độ mặc định máy ảo ở Mỹ
+        const LatLng(10.7769, 106.7009),
+        const LatLng(10.7810, 106.7050),
+        const LatLng(10.7860, 106.7100),
+      ];
+
+      final snapped = await mockedRouting.snapTrackToRoad(rawTrack);
+      expect(snapped.length, 3);
+      expect(snapped.first.latitude, closeTo(10.7769, 0.001));
+      expect(snapped.last.longitude, closeTo(106.7100, 0.001));
     });
   });
 }

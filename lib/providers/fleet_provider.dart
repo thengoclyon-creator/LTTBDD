@@ -148,8 +148,97 @@ class FleetProvider extends ChangeNotifier {
     return updated;
   }
 
+  bool isEmulatorDefaultCoordinate(LatLng pos) {
+    return locationService.distanceMeters(
+          pos,
+          AppConstants.emulatorDefaultGps,
+        ) <=
+        15000;
+  }
+
+  double? minDistanceToTripKm(LatLng pos, Trip trip) {
+    final refs = <LatLng>[
+      ...trip.waypoints.map((w) => w.latLng),
+      ...trip.plannedPolyline,
+    ];
+    if (refs.isEmpty) return null;
+    var best = double.infinity;
+    for (final r in refs) {
+      final km = locationService.distanceKm(pos, r);
+      if (km < best) best = km;
+    }
+    return best.isFinite ? best : null;
+  }
+
+  bool isPositionReasonableForTrip(LatLng pos, Trip trip) {
+    if (isEmulatorDefaultCoordinate(pos)) return false;
+    final distKm = minDistanceToTripKm(pos, trip);
+    if (distKm != null && distKm > AppConstants.maxDistanceFromRouteKm) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<List<TripTrackPoint>> _sanitizeTrackPointsForTrip(
+    Trip trip,
+    List<TripTrackPoint> raw,
+  ) async {
+    if (raw.isEmpty) return raw;
+    final badIds = <int>[];
+    final nearRoute = <TripTrackPoint>[];
+
+    for (final pt in raw) {
+      if (isPositionReasonableForTrip(pt.latLng, trip)) {
+        nearRoute.add(pt);
+      } else if (pt.id != null) {
+        badIds.add(pt.id!);
+      }
+    }
+
+    // Nếu còn các đoạn tách rời > 50 km, giữ đoạn liền mạch dài/mới nhất
+    final clusters = <List<TripTrackPoint>>[];
+    for (final pt in nearRoute) {
+      if (clusters.isEmpty) {
+        clusters.add([pt]);
+      } else {
+        final distKm =
+            locationService.distanceKm(clusters.last.last.latLng, pt.latLng);
+        if (distKm > 50.0) {
+          clusters.add([pt]);
+        } else {
+          clusters.last.add(pt);
+        }
+      }
+    }
+
+    var kept = <TripTrackPoint>[];
+    if (clusters.isNotEmpty) {
+      kept = clusters.first;
+      for (final c in clusters.skip(1)) {
+        if (c.length >= kept.length) {
+          kept = c;
+        }
+      }
+      final keptSet = kept.toSet();
+      for (final pt in nearRoute) {
+        if (!keptSet.contains(pt) && pt.id != null) {
+          badIds.add(pt.id!);
+        }
+      }
+    }
+
+    if (badIds.isNotEmpty) {
+      await _db.deleteTrackPointsByIds(badIds);
+    }
+    return kept;
+  }
+
   Future<List<LatLng>> getRoadSnappedTrackForTrip(int tripId) async {
-    final points = await _db.getTrackPoints(tripId);
+    final tripIdx = _trips.indexWhere((t) => t.id == tripId);
+    final rawPoints = await _db.getTrackPoints(tripId);
+    final points = tripIdx != -1
+        ? await _sanitizeTrackPointsForTrip(_trips[tripIdx], rawPoints)
+        : rawPoints;
     final raw = points.map((e) => e.latLng).toList();
     if (raw.length < 2) return raw;
     return routingService.snapTrackToRoad(raw);
@@ -234,9 +323,15 @@ class FleetProvider extends ChangeNotifier {
   // ==================== LOCATION ====================
   Future<LatLng?> refreshCurrentLocation() async {
     final result = await locationService.ensurePermissionAndGetCurrentPosition();
-    if (result.isSuccess) {
-      _currentDevicePosition = result.position;
-      _locationError = null;
+    if (result.isSuccess && result.position != null) {
+      if (isEmulatorDefaultCoordinate(result.position!)) {
+        _currentDevicePosition = null;
+        _locationError =
+            'Máy ảo đang dùng GPS mặc định ở Mỹ (37.42, -122.08). Hãy mở "..." -> Location trên máy ảo và đặt về TP.HCM (10.7769, 106.7009).';
+      } else {
+        _currentDevicePosition = result.position;
+        _locationError = null;
+      }
     } else {
       _locationError = result.errorMessage;
     }
@@ -418,12 +513,25 @@ class FleetProvider extends ChangeNotifier {
   // ==================== LIVE GPS TRACKING & SIMULATION ====================
   Future<String?> startRealGpsTracking(Trip trip) async {
     if (trip.id == null) return 'Chuyến đi chưa được lưu.';
-    await stopTracking();
 
     final check = await locationService.ensurePermissionAndGetCurrentPosition();
     if (!check.isSuccess) {
       return check.errorMessage;
     }
+
+    final initialPos = check.position;
+    if (initialPos != null) {
+      if (isEmulatorDefaultCoordinate(initialPos)) {
+        return 'Máy ảo đang dùng GPS mặc định tại Mỹ (${initialPos.latitude.toStringAsFixed(4)}, ${initialPos.longitude.toStringAsFixed(4)}). Hãy mở "..." -> Location trên máy ảo và đặt về TP.HCM (10.7769, 106.7009) hoặc chọn "Mô phỏng chạy".';
+      }
+      final distFromRouteKm = minDistanceToTripKm(initialPos, trip);
+      if (distFromRouteKm != null &&
+          distFromRouteKm > AppConstants.maxDistanceFromRouteKm) {
+        return 'GPS hiện tại cách tuyến đường ${distFromRouteKm.round()} km (vượt ${AppConstants.maxDistanceFromRouteKm.round()} km). Hãy kiểm tra lại GPS hoặc chọn "Mô phỏng chạy".';
+      }
+    }
+
+    await stopTracking();
 
     if (trip.status == TripStatus.scheduled) {
       await startTrip(trip);
@@ -432,12 +540,28 @@ class FleetProvider extends ChangeNotifier {
     final hydrated = await ensureRealRoadPolyline(trip);
     _trackingTripId = hydrated.id;
     _isSimulating = false;
-    _activeTrackPoints = await _db.getTrackPoints(hydrated.id!);
+    _activeTrackPoints = await _sanitizeTrackPointsForTrip(
+      hydrated,
+      await _db.getTrackPoints(hydrated.id!),
+    );
+
+    // Nếu vết cũ cách vị trí GPS thật hiện tại > 2km (chuyển từ mô phỏng hoặc vị trí khác), làm mới vết để tránh kẻ đường chéo
+    if (_activeTrackPoints.isNotEmpty &&
+        initialPos != null &&
+        locationService.distanceMeters(
+              _activeTrackPoints.last.latLng,
+              initialPos,
+            ) >
+            2000) {
+      await _db.clearTrackPoints(hydrated.id!);
+      _activeTrackPoints = [];
+    }
+
     _snappedTrackPolyline = [];
     unawaited(_refreshSnappedActiveTrack());
 
-    if (check.position != null) {
-      await _recordPointForTrip(hydrated.id!, check.position!, 0);
+    if (initialPos != null) {
+      await _recordPointForTrip(hydrated.id!, initialPos, 0);
     }
 
     _gpsSub = locationService
@@ -448,14 +572,17 @@ class FleetProvider extends ChangeNotifier {
       if (pos.accuracy > AppConstants.maxAcceptableGpsAccuracyMeters) return;
 
       final candidate = LatLng(pos.latitude, pos.longitude);
+      if (!isPositionReasonableForTrip(candidate, hydrated)) return;
+
       if (_activeTrackPoints.isNotEmpty) {
         final prev = _activeTrackPoints.last;
         final dtSec =
             DateTime.now().difference(prev.recordedAt).inMilliseconds / 1000.0;
         final jumpMeters =
             locationService.distanceMeters(prev.latLng, candidate);
-        if (dtSec > 0 && (jumpMeters / dtSec) > 45.0) {
-          // Nhảy > 162 km/h là nhiễu GPS tức thời
+        if (jumpMeters > 5000.0 ||
+            (dtSec > 0 && (jumpMeters / dtSec) > 45.0)) {
+          // Nhảy > 5km/lần hoặc > 162 km/h là nhiễu GPS tức thời
           return;
         }
       }
@@ -484,10 +611,22 @@ class FleetProvider extends ChangeNotifier {
     );
     if (routePoints.isEmpty) return;
 
+    // Xóa vết GPS cũ/lệch trước khi mô phỏng để không nối chéo từ điểm cũ về đầu tuyến
+    await _db.clearTrackPoints(hydrated.id!);
+    final resetTrip = hydrated.copyWith(
+      actualDistanceKm: 0,
+      actualFuelCostVnd: 0,
+    );
+    await _db.updateTrip(resetTrip);
+    final resetIdx = _trips.indexWhere((t) => t.id == resetTrip.id);
+    if (resetIdx != -1) {
+      _trips[resetIdx] = resetTrip;
+    }
+
     _trackingTripId = hydrated.id;
     _isSimulating = true;
-    _activeTrackPoints = await _db.getTrackPoints(hydrated.id!);
-    _snappedTrackPolyline = _activeTrackPoints.map((e) => e.latLng).toList();
+    _activeTrackPoints = [];
+    _snappedTrackPolyline = [];
     _simulationIndex = 0;
 
     // Ghi nhận điểm đầu tiên ngay lập tức

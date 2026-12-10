@@ -11,6 +11,8 @@ class AppConstants {
       'https://routing.openstreetmap.de/routed-car';
   static const String defaultApiBaseUrl = 'http://192.168.0.148:3000';
   static const double maxAcceptableGpsAccuracyMeters = 45.0;
+  static const double maxDistanceFromRouteKm = 120.0;
+  static const LatLng emulatorDefaultGps = LatLng(37.4219983, -122.084);
 
   // Giá nhiên liệu tham khảo mặc định (VNĐ/lít)
   static const double defaultGasolinePriceVnd = 21500;

@@ -82,12 +82,17 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
         final trackedCount = isTrackingThisTrip
             ? provider.activeTrackPoints.length
             : _savedRoadTrack.length;
+        final devicePos = provider.currentDevicePosition;
+        final safeDevicePos = (devicePos != null &&
+                provider.isPositionReasonableForTrip(devicePos, trip))
+            ? devicePos
+            : null;
         final currentPos = isTrackingThisTrip &&
                 provider.activeTrackPoints.isNotEmpty
             ? provider.activeTrackPoints.last.latLng
             : (trackedLatLngs.isNotEmpty
                 ? trackedLatLngs.last
-                : (provider.currentDevicePosition ??
+                : (safeDevicePos ??
                     (trip.waypoints.isNotEmpty
                         ? trip.waypoints.first.latLng
                         : null)));
