@@ -188,62 +188,70 @@ class _TripFormScreenState extends State<TripFormScreen> {
     }
 
     setState(() => _isSaving = true);
-    final provider = context.read<FleetProvider>();
-    final vehicle = provider.getVehicleById(_selectedVehicleId!);
-    final fuelPrice = double.tryParse(_fuelPriceCtrl.text) ??
-        AppConstants.defaultGasolinePriceVnd;
+    try {
+      final provider = context.read<FleetProvider>();
+      final vehicle = provider.getVehicleById(_selectedVehicleId!);
+      final fuelPrice = double.tryParse(_fuelPriceCtrl.text) ??
+          AppConstants.defaultGasolinePriceVnd;
 
-    final route = await provider.routingService.calculateOrderedRoute(_waypoints);
-    final tolls = provider.routingService.detectTollsAlongPolyline(
-      route.polyline,
-      provider.tollStations,
-    );
-    final tollVnd = CostCalculatorService.calculateTotalTollFee(
-      stations: tolls,
-      vehicleTollMultiplier: vehicle?.tollMultiplier ?? 1.0,
-    );
-    final fuelVnd = CostCalculatorService.calculateFuelCost(
-      distanceKm: route.distanceKm,
-      consumptionPer100Km: vehicle?.fuelConsumptionPer100Km ?? 9.0,
-      fuelPricePerLiter: fuelPrice,
-    ).fuelCostVnd;
+      final route =
+          await provider.routingService.calculateOrderedRoute(_waypoints);
+      final tolls = provider.routingService.detectTollsAlongPolyline(
+        route.polyline,
+        provider.tollStations,
+      );
+      final tollVnd = CostCalculatorService.calculateTotalTollFee(
+        stations: tolls,
+        vehicleTollMultiplier: vehicle?.tollMultiplier ?? 1.0,
+      );
+      final fuelVnd = CostCalculatorService.calculateFuelCost(
+        distanceKm: route.distanceKm,
+        consumptionPer100Km: vehicle?.fuelConsumptionPer100Km ?? 9.0,
+        fuelPricePerLiter: fuelPrice,
+      ).fuelCostVnd;
 
-    final code = 'CH-${1000 + provider.trips.length + 1}';
-    final startShort = _waypoints.first.name.split(',').first;
-    final endShort = _waypoints.last.name.split(',').first;
+      final code = provider.generateNextTripCode();
+      final startShort = _waypoints.first.name.split(',').first;
+      final endShort = _waypoints.last.name.split(',').first;
 
-    final trip = Trip(
-      code: code,
-      title: '$startShort → $endShort',
-      vehicleId: _selectedVehicleId!,
-      driverId: _selectedDriverId!,
-      scheduledAt: _scheduledAt,
-      waypoints: _waypoints,
-      plannedPolyline: route.polyline,
-      plannedDistanceKm: route.distanceKm,
-      estimatedDurationMin: route.durationMinutes,
-      fuelPricePerLiter: fuelPrice,
-      estimatedFuelCostVnd: fuelVnd,
-      totalTollFeeVnd: tollVnd,
-      notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
-    );
+      final trip = Trip(
+        code: code,
+        title: '$startShort → $endShort',
+        vehicleId: _selectedVehicleId!,
+        driverId: _selectedDriverId!,
+        scheduledAt: _scheduledAt,
+        waypoints: _waypoints,
+        plannedPolyline: route.polyline,
+        plannedDistanceKm: route.distanceKm,
+        estimatedDurationMin: route.durationMinutes,
+        fuelPricePerLiter: fuelPrice,
+        estimatedFuelCostVnd: fuelVnd,
+        totalTollFeeVnd: tollVnd,
+        notes: _notesCtrl.text.trim().isEmpty ? null : _notesCtrl.text.trim(),
+      );
 
-    final tripId = await provider.saveTrip(trip);
-    if (!mounted) return;
-    setState(() => _isSaving = false);
-
-    await Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
-        builder: (_) => RouteOptimizerScreen(tripId: tripId),
-      ),
-    );
+      final tripId = await provider.saveTrip(trip);
+      if (!mounted) return;
+      await Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => RouteOptimizerScreen(tripId: tripId),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không thể lưu chuyến mới: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final provider = context.watch<FleetProvider>();
-    final nextCode = 'CH-${1000 + provider.trips.length + 1}';
+    final nextCode = provider.generateNextTripCode();
 
     return Scaffold(
       body: SafeArea(

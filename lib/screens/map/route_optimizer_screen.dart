@@ -299,7 +299,7 @@ class _RouteOptimizerScreenState extends State<RouteOptimizerScreen> {
       fuelPricePerLiter: fuelPrice,
     ).fuelCostVnd;
 
-    final code = 'CH-${1000 + (DateTime.now().millisecondsSinceEpoch % 9000)}';
+    final code = provider.generateNextTripCode();
     final freshWaypoints =
         chosenOrder.map((w) => w.copyWith(isCompleted: false)).toList();
     final newTrip = Trip(

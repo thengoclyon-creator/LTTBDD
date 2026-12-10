@@ -98,7 +98,10 @@
       Đang lấy địa chỉ mạng LAN...
     </div>
 
-    <div class="section-title">Xe đang hoạt động</div>
+    <div class="section-title" style="display:flex;justify-content:space-between;align-items:center;">
+      <span>Xe đang hoạt động</span>
+      <button onclick="clearStale()" style="border:none;background:#e8f3e9;color:#173b2c;font-size:11px;font-weight:700;padding:4px 8px;border-radius:7px;cursor:pointer;">Dọn xe cũ</button>
+    </div>
     <div id="vehicleList" style="display:flex;flex-direction:column;gap:8px;"></div>
 
     <div class="section-title">Lượt qua trạm BOT mới nhất</div>
@@ -137,8 +140,9 @@
           Math.abs(Number(v.latitude) - 37.4219983) < 0.2 &&
           Math.abs(Number(v.longitude) + 122.084) < 0.2;
         const vehicles = (data.liveVehicles || []).filter((v) => !isEmulatorUs(v));
+        const runningCount = vehicles.filter((v) => v.status === 'in_progress').length;
         document.getElementById('activeCount').textContent =
-          String(vehicles.length).padStart(2, '0') + ' xe';
+          String(runningCount).padStart(2, '0') + ' xe đang chạy';
         document.getElementById('lastUpdate').textContent =
           'Cập nhật lúc ' + new Date().toLocaleTimeString('vi-VN');
 
@@ -207,16 +211,16 @@
 
           const statusLabel =
             v.status === 'completed'
-              ? 'Hoàn thành'
+              ? '✔ Hoàn thành'
               : v.status === 'cancelled'
                 ? 'Đã hủy'
-                : 'Đang chạy';
+                : v.status === 'paused'
+                  ? '⏸ Tạm dừng'
+                  : '● Đang chạy';
           const statusClass =
-            v.status === 'completed'
+            v.status === 'in_progress'
               ? 'badge'
-              : v.status === 'cancelled'
-                ? 'badge badge-amber'
-                : 'badge badge-amber';
+              : 'badge badge-amber';
           const card = document.createElement('div');
           card.className = 'card';
           card.onclick = () => map.flyTo([v.latitude, v.longitude], 14);
@@ -251,6 +255,13 @@
       } catch (e) {
         document.getElementById('statusPill').textContent = '● Mất kết nối API';
       }
+    }
+
+    async function clearStale() {
+      try {
+        await fetch('/api/live-positions/clear-stale', { method: 'POST' });
+        refresh();
+      } catch (_) {}
     }
 
     refresh();

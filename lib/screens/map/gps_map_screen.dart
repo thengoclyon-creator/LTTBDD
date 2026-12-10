@@ -505,7 +505,7 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                                                 CrossAxisAlignment.start,
                                             children: [
                                               Text(
-                                                '${rv.vehiclePlate} · #${rv.tripCode}',
+                                                '${rv.vehiclePlate} · #${rv.tripCode} (${rv.status == 'in_progress' ? 'Đang chạy' : (rv.status == 'completed' ? 'Hoàn thành' : 'Tạm dừng')})',
                                                 style: const TextStyle(
                                                   fontSize: 12.5,
                                                   fontWeight: FontWeight.w700,

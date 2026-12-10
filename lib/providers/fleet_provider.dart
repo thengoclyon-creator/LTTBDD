@@ -435,6 +435,23 @@ class FleetProvider extends ChangeNotifier {
     await reloadAll();
   }
 
+  String generateNextTripCode() {
+    var maxNum = 1000;
+    for (final t in _trips) {
+      final match = RegExp(r'^CH-(\d+)$').firstMatch(t.code.trim());
+      if (match != null) {
+        final n = int.tryParse(match.group(1)!) ?? 0;
+        if (n > maxNum) maxNum = n;
+      }
+    }
+    var candidate = 'CH-${maxNum + 1}';
+    while (_trips.any((t) => t.code == candidate)) {
+      maxNum++;
+      candidate = 'CH-${maxNum + 1}';
+    }
+    return candidate;
+  }
+
   // ==================== TRIP CRUD & LIFECYCLE ====================
   Future<int> saveTrip(Trip trip) async {
     int id;
@@ -456,11 +473,16 @@ class FleetProvider extends ChangeNotifier {
   }
 
   Future<void> deleteTrip(int id) async {
+    final tripIdx = _trips.indexWhere((t) => t.id == id);
+    final tripCode = tripIdx != -1 ? _trips[tripIdx].code : null;
     if (_trackingTripId == id) {
       await stopTracking();
     }
     await _db.deleteTrip(id);
     await reloadAll();
+    if (tripCode != null) {
+      unawaited(syncService.deleteTripByCode(tripCode));
+    }
   }
 
   Future<void> startTrip(Trip trip) async {
@@ -719,6 +741,7 @@ class FleetProvider extends ChangeNotifier {
   }
 
   Future<void> stopTracking() async {
+    final prevTripId = _trackingTripId;
     await _gpsSub?.cancel();
     _gpsSub = null;
     _simulationTimer?.cancel();
@@ -727,6 +750,20 @@ class FleetProvider extends ChangeNotifier {
     _trackingTripId = null;
     _snappedTrackPolyline = [];
     notifyListeners();
+
+    if (prevTripId != null) {
+      final idx = _trips.indexWhere((t) => t.id == prevTripId);
+      if (idx != -1) {
+        final trip = _trips[idx];
+        if (trip.status == TripStatus.inProgress) {
+          final plate = getVehicleById(trip.vehicleId)?.plateNumber ?? 'UNKNOWN';
+          unawaited(syncService.stopTripTracking(
+            tripCode: trip.code,
+            vehiclePlate: plate,
+          ));
+        }
+      }
+    }
   }
 
   Future<void> recordManualTollPass(Trip trip, TollStation station) async {
