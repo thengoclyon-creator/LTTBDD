@@ -4,7 +4,9 @@ import 'package:provider/provider.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
+import '../../models/driver.dart';
 import '../../models/trip.dart';
+import '../../models/vehicle.dart';
 import '../../models/waypoint.dart';
 import '../../providers/fleet_provider.dart';
 import '../../services/cost_calculator_service.dart';
@@ -53,7 +55,10 @@ class _TripFormScreenState extends State<TripFormScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final provider = context.read<FleetProvider>();
       if (provider.vehicles.isNotEmpty) {
-        final v = provider.vehicles.first;
+        final v = provider.vehicles.firstWhere(
+          (item) => item.status == VehicleStatus.available,
+          orElse: () => provider.vehicles.first,
+        );
         setState(() {
           _selectedVehicleId = v.id;
           _fuelPriceCtrl.text =
@@ -62,7 +67,16 @@ class _TripFormScreenState extends State<TripFormScreen> {
         });
       }
       if (provider.drivers.isNotEmpty) {
-        setState(() => _selectedDriverId = provider.drivers.first.id);
+        final d = provider.drivers.firstWhere(
+          (item) =>
+              item.status == DriverStatus.available &&
+              item.defaultVehicleId == _selectedVehicleId,
+          orElse: () => provider.drivers.firstWhere(
+            (item) => item.status == DriverStatus.available,
+            orElse: () => provider.drivers.first,
+          ),
+        );
+        setState(() => _selectedDriverId = d.id);
       }
     });
   }

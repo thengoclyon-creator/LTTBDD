@@ -181,19 +181,21 @@
           listEl.innerHTML = '<div class="meta">Chưa có xe nào phát GPS. Mở app trên điện thoại -> bấm GPS thật hoặc Mô phỏng chạy!</div>';
         }
 
-        for (const v of vehicles) {
+        const trailColors = ['#16a34a', '#0284c7', '#ea580c', '#9333ea'];
+        for (let idx = 0; idx < vehicles.length; idx++) {
+          const v = vehicles[idx];
+          const color = trailColors[idx % trailColors.length];
           const tracks = (data.tracksByTrip || {})[v.trip_code] || [];
           if (tracks.length >= 2) {
-            L.polyline(tracks.map(p => [p.latitude, p.longitude]), {
-              color: '#285a3d',
-              weight: 5
-            }).addTo(layers);
+            const latLngs = tracks.map(p => [p.latitude, p.longitude]);
+            L.polyline(latLngs, { color: '#ffffff', weight: 8, opacity: 0.92 }).addTo(layers);
+            L.polyline(latLngs, { color, weight: 5, opacity: 0.98 }).addTo(layers);
           }
 
           const icon = L.divIcon({
             className: '',
-            html: `<div class="truck-label">🚚 ${v.vehicle_plate}</div>`,
-            iconAnchor: [45, 14]
+            html: `<div class="truck-label" style="border-color:${color};">🚚 ${v.vehicle_plate} · #${v.trip_code}</div>`,
+            iconAnchor: [55, 14]
           });
           const marker = L.marker([v.latitude, v.longitude], { icon }).addTo(layers);
           marker.bindPopup(

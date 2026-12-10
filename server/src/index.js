@@ -130,11 +130,11 @@ app.post('/api/tracking/point', async (req, res) => {
 
     await pool.query(
       `INSERT INTO vehicle_live_locations
-        (vehicle_plate, trip_code, driver_name, latitude, longitude, speed_kmh,
+        (trip_code, vehicle_plate, driver_name, latitude, longitude, speed_kmh,
          actual_distance_km, actual_fuel_cost_vnd, total_toll_fee_vnd, status, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
-        trip_code = VALUES(trip_code),
+        vehicle_plate = VALUES(vehicle_plate),
         driver_name = VALUES(driver_name),
         latitude = VALUES(latitude),
         longitude = VALUES(longitude),
@@ -145,8 +145,8 @@ app.post('/api/tracking/point', async (req, res) => {
         status = VALUES(status),
         updated_at = VALUES(updated_at)`,
       [
-        vehiclePlate,
         tripCode,
+        vehiclePlate,
         driverName,
         latNum,
         lngNum,

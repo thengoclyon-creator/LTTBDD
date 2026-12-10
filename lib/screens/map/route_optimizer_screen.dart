@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
+import '../../models/driver.dart';
 import '../../models/toll_station.dart';
 import '../../models/trip.dart';
 import '../../models/vehicle.dart';
@@ -71,7 +72,12 @@ class _RouteOptimizerScreenState extends State<RouteOptimizerScreen> {
         }
       }
       if (_selectedVehicleId == null && provider.vehicles.isNotEmpty) {
-        _selectedVehicleId = provider.vehicles.first.id;
+        _selectedVehicleId = provider.vehicles
+            .firstWhere(
+              (v) => v.status == VehicleStatus.available,
+              orElse: () => provider.vehicles.first,
+            )
+            .id;
       }
       _runOptimization();
     });
@@ -284,8 +290,13 @@ class _RouteOptimizerScreenState extends State<RouteOptimizerScreen> {
             provider.vehicles.first)
         : provider.vehicles.first;
     final driver = provider.drivers.firstWhere(
-      (d) => d.defaultVehicleId == vehicle.id,
-      orElse: () => provider.drivers.first,
+      (d) =>
+          d.status == DriverStatus.available &&
+          d.defaultVehicleId == vehicle.id,
+      orElse: () => provider.drivers.firstWhere(
+        (d) => d.status == DriverStatus.available,
+        orElse: () => provider.drivers.first,
+      ),
     );
     final fuelPrice =
         CostCalculatorService.defaultPriceForFuelType(vehicle.fuelType);
