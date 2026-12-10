@@ -194,8 +194,13 @@ class _TripFormScreenState extends State<TripFormScreen> {
       final fuelPrice = double.tryParse(_fuelPriceCtrl.text) ??
           AppConstants.defaultGasolinePriceVnd;
 
-      final route =
-          await provider.routingService.calculateOrderedRoute(_waypoints);
+      final route = await provider.routingService
+          .calculateOrderedRoute(_waypoints)
+          .timeout(
+            const Duration(seconds: 5),
+            onTimeout: () =>
+                provider.routingService.offlineFallbackRoute(_waypoints),
+          );
       final tolls = provider.routingService.detectTollsAlongPolyline(
         route.polyline,
         provider.tollStations,

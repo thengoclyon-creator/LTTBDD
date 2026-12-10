@@ -454,18 +454,22 @@ class FleetProvider extends ChangeNotifier {
 
   // ==================== TRIP CRUD & LIFECYCLE ====================
   Future<int> saveTrip(Trip trip) async {
+    var toSave = trip;
     int id;
-    if (trip.id == null) {
-      id = await _db.insertTrip(trip);
+    if (toSave.id == null) {
+      if (_trips.any((t) => t.code == toSave.code)) {
+        toSave = toSave.copyWith(code: generateNextTripCode());
+      }
+      id = await _db.insertTrip(toSave);
     } else {
-      await _db.updateTrip(trip);
-      id = trip.id!;
+      await _db.updateTrip(toSave);
+      id = toSave.id!;
     }
     await reloadAll();
-    final v = getVehicleById(trip.vehicleId);
-    final d = getDriverById(trip.driverId);
+    final v = getVehicleById(toSave.vehicleId);
+    final d = getDriverById(toSave.driverId);
     unawaited(syncService.pushTrip(
-      trip: trip.copyWith(id: id),
+      trip: toSave.copyWith(id: id),
       vehiclePlate: v?.plateNumber ?? 'UNKNOWN',
       driverName: d?.fullName ?? '',
     ));
