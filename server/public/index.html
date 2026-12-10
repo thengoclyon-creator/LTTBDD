@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FleetGo · Giám sát Đội xe Realtime (MySQL)</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    :root {
+      --bg: #f3f6f2;
+      --forest: #173b2c;
+      --forest-mid: #28503e;
+      --lime: #d9fb88;
+      --text: #142d24;
+      --muted: #52675d;
+      --soft-green: #e8f3e9;
+      --amber-bg: #fff0cd;
+      --amber-text: #714e10;
+    }
+    * { box-sizing: border-box; font-family: 'Segoe UI', Inter, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); display: flex; height: 100vh; overflow: hidden; }
+    aside {
+      width: 370px;
+      background: #fff;
+      border-right: 1px solid #e2e8e2;
+      display: flex;
+      flex-direction: column;
+      padding: 18px;
+      overflow-y: auto;
+      gap: 14px;
+    }
+    .brand { font-size: 11px; font-weight: 800; letter-spacing: 1.3px; color: #386248; }
+    h1 { margin: 2px 0 0; font-size: 22px; color: var(--text); }
+    .hero {
+      background: var(--forest);
+      color: #fff;
+      padding: 15px;
+      border-radius: 16px;
+    }
+    .hero-top { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #bfe2cd; font-weight: 700; }
+    .pill-live { background: var(--forest-mid); color: #e0ffb4; padding: 4px 8px; border-radius: 8px; }
+    .hero-num { font-size: 26px; font-weight: 800; color: var(--lime); margin: 8px 0 2px; }
+    .hero-sub { font-size: 12px; color: #d7e9dd; }
+    .section-title { font-size: 14px; font-weight: 800; margin: 4px 0; }
+    .card {
+      background: var(--bg);
+      padding: 12px;
+      border-radius: 13px;
+      cursor: pointer;
+      border: 1.5px solid transparent;
+    }
+    .card:hover { border-color: var(--forest); }
+    .card-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+    .plate { font-weight: 800; font-size: 14px; }
+    .badge { font-size: 10.5px; font-weight: 700; padding: 3px 8px; border-radius: 7px; background: var(--soft-green); color: #285a3d; }
+    .badge-amber { background: var(--amber-bg); color: var(--amber-text); }
+    .meta { font-size: 12px; color: var(--muted); margin-top: 5px; line-height: 1.45; }
+    .url-box {
+      background: var(--soft-green);
+      color: #285a3d;
+      padding: 10px 12px;
+      border-radius: 11px;
+      font-size: 11.5px;
+      line-height: 1.5;
+    }
+    main { flex: 1; position: relative; }
+    #map { width: 100%; height: 100%; }
+    .truck-label {
+      background: #173b2c;
+      color: #fff;
+      font-weight: 700;
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 8px;
+      border: 2px solid #d9fb88;
+      white-space: nowrap;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+    }
+  </style>
+</head>
+<body>
+  <aside>
+    <div>
+      <div class="brand">FLEETGO · MYSQL REALTIME MONITOR</div>
+      <h1>Giám sát Đội xe</h1>
+    </div>
+
+    <div class="hero">
+      <div class="hero-top">
+        <span>ĐỒNG BỘ TRỰC TUYẾN</span>
+        <span class="pill-live" id="statusPill">● Đang kết nối</span>
+      </div>
+      <div class="hero-num" id="activeCount">00 xe</div>
+      <div class="hero-sub" id="lastUpdate">Đang chờ dữ liệu GPS từ điện thoại...</div>
+    </div>
+
+    <div class="url-box" id="serverUrls">
+      Đang lấy địa chỉ mạng LAN...
+    </div>
+
+    <div class="section-title">Xe đang hoạt động</div>
+    <div id="vehicleList" style="display:flex;flex-direction:column;gap:8px;"></div>
+
+    <div class="section-title">Lượt qua trạm BOT mới nhất</div>
+    <div id="tollList" style="display:flex;flex-direction:column;gap:8px;"></div>
+  </aside>
+
+  <main>
+    <div id="map"></div>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    const map = L.map('map').setView([10.7769, 106.7009], 11);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '© OpenStreetMap'
+    }).addTo(map);
+
+    const layers = L.layerGroup().addTo(map);
+    let hasCenteredOnce = false;
+
+    const vnd = (n) => Math.round(n || 0).toLocaleString('vi-VN') + ' đ';
+
+    async function refresh() {
+      try {
+        const res = await fetch('/api/live-positions');
+        const data = await res.json();
+        if (!data.ok) return;
+
+        document.getElementById('statusPill').textContent = '● MySQL Online';
+        const lan = (data.lanIps || []).map(ip => `http://${ip}:${data.port}`).join('<br/>');
+        document.getElementById('serverUrls').innerHTML =
+          `<b>Địa chỉ cho điện thoại cùng Wi-Fi:</b><br/>${lan || 'http://localhost:' + data.port}`;
+
+        const vehicles = data.liveVehicles || [];
+        document.getElementById('activeCount').textContent =
+          String(vehicles.length).padStart(2, '0') + ' xe';
+        document.getElementById('lastUpdate').textContent =
+          'Cập nhật lúc ' + new Date().toLocaleTimeString('vi-VN');
+
+        layers.clearLayers();
+
+        // Vẽ trạm BOT + vòng bán kính 450m
+        for (const s of data.tollStations || []) {
+          L.circle([s.latitude, s.longitude], {
+            radius: 450,
+            color: '#d97706',
+            fillColor: '#f59e0b',
+            fillOpacity: 0.18,
+            weight: 1.5
+          }).bindPopup(`<b>${s.name}</b><br/>Phí cơ bản: ${vnd(s.base_fee_vnd)}`).addTo(layers);
+        }
+
+        // Vẽ tuyến dự kiến của chuyến gần nhất
+        const tripMap = {};
+        for (const t of data.trips || []) {
+          tripMap[t.code] = t;
+          if (t.planned_polyline_json) {
+            try {
+              const pts = JSON.parse(t.planned_polyline_json);
+              if (pts.length >= 2) {
+                L.polyline(pts, { color: '#173b2c', weight: 3.5, opacity: 0.45, dashArray: '6 6' }).addTo(layers);
+              }
+            } catch (_) {}
+          }
+        }
+
+        // Vẽ vết GPS & vị trí xe hiện tại
+        const listEl = document.getElementById('vehicleList');
+        listEl.innerHTML = '';
+
+        if (vehicles.length === 0) {
+          listEl.innerHTML = '<div class="meta">Chưa có xe nào phát GPS. Mở app trên điện thoại -> bấm GPS thật hoặc Mô phỏng chạy!</div>';
+        }
+
+        for (const v of vehicles) {
+          const tracks = (data.tracksByTrip || {})[v.trip_code] || [];
+          if (tracks.length >= 2) {
+            L.polyline(tracks.map(p => [p.latitude, p.longitude]), {
+              color: '#285a3d',
+              weight: 5
+            }).addTo(layers);
+          }
+
+          const icon = L.divIcon({
+            className: '',
+            html: `<div class="truck-label">🚚 ${v.vehicle_plate}</div>`,
+            iconAnchor: [45, 14]
+          });
+          const marker = L.marker([v.latitude, v.longitude], { icon }).addTo(layers);
+          marker.bindPopup(
+            `<b>${v.vehicle_plate}</b> (${v.driver_name || 'Tài xế'})<br/>
+             Chuyến: #${v.trip_code}<br/>
+             Tốc độ: ${Number(v.speed_kmh || 0).toFixed(0)} km/h<br/>
+             Quãng đường: ${Number(v.actual_distance_km || 0).toFixed(1)} km<br/>
+             Xăng: ${vnd(v.actual_fuel_cost_vnd)} · BOT: ${vnd(v.total_toll_fee_vnd)}`
+          );
+
+          if (!hasCenteredOnce) {
+            map.setView([v.latitude, v.longitude], 12);
+            hasCenteredOnce = true;
+          }
+
+          const card = document.createElement('div');
+          card.className = 'card';
+          card.onclick = () => map.flyTo([v.latitude, v.longitude], 14);
+          card.innerHTML = `
+            <div class="card-row">
+              <span class="plate">${v.vehicle_plate} · #${v.trip_code}</span>
+              <span class="badge">${v.status === 'completed' ? 'Hoàn thành' : 'Đang chạy'}</span>
+            </div>
+            <div class="meta">
+              Tài xế: <b>${v.driver_name || '-'}</b> · ${Number(v.speed_kmh || 0).toFixed(0)} km/h<br/>
+              Đã đi: <b>${Number(v.actual_distance_km || 0).toFixed(1)} km</b> ·
+              Xăng: <b>${vnd(v.actual_fuel_cost_vnd)}</b> · BOT: <b>${vnd(v.total_toll_fee_vnd)}</b>
+            </div>
+          `;
+          listEl.appendChild(card);
+        }
+
+        const tollEl = document.getElementById('tollList');
+        tollEl.innerHTML = '';
+        for (const l of (data.tollLogs || []).slice(0, 6)) {
+          const item = document.createElement('div');
+          item.className = 'card';
+          item.innerHTML = `
+            <div class="card-row">
+              <span class="plate">${l.station_name}</span>
+              <span class="badge badge-amber">${vnd(l.fee_vnd)}</span>
+            </div>
+            <div class="meta">${l.vehicle_plate} · #${l.trip_code}</div>
+          `;
+          tollEl.appendChild(item);
+        }
+      } catch (e) {
+        document.getElementById('statusPill').textContent = '● Mất kết nối API';
+      }
+    }
+
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>

@@ -14,6 +14,7 @@ import '../models/vehicle.dart';
 import '../services/cost_calculator_service.dart';
 import '../services/location_service.dart';
 import '../services/routing_service.dart';
+import '../services/sync_service.dart';
 
 class VehicleCostStat {
   final Vehicle vehicle;
@@ -41,14 +42,20 @@ class FleetProvider extends ChangeNotifier {
   final DatabaseHelper _db = DatabaseHelper.instance;
   final LocationService locationService = LocationService();
   final RoutingService routingService = RoutingService();
+  final SyncService syncService = SyncService(
+    baseUrl: AppConstants.defaultApiBaseUrl,
+  );
 
   List<Vehicle> _vehicles = [];
   List<Driver> _drivers = [];
   List<TollStation> _tollStations = [];
   List<Trip> _trips = [];
   List<TripTollLog> _tollLogs = [];
+  List<RemoteLiveVehicle> _remoteLiveVehicles = [];
 
   bool _isLoading = false;
+  bool _isServerConnected = false;
+  String _serverUrl = AppConstants.defaultApiBaseUrl;
   LatLng? _currentDevicePosition;
   String? _locationError;
 
@@ -65,8 +72,11 @@ class FleetProvider extends ChangeNotifier {
   List<TollStation> get tollStations => _tollStations;
   List<Trip> get trips => _trips;
   List<TripTollLog> get tollLogs => _tollLogs;
+  List<RemoteLiveVehicle> get remoteLiveVehicles => _remoteLiveVehicles;
 
   bool get isLoading => _isLoading;
+  bool get isServerConnected => _isServerConnected;
+  String get serverUrl => _serverUrl;
   LatLng? get currentDevicePosition => _currentDevicePosition;
   String? get locationError => _locationError;
 
@@ -78,9 +88,62 @@ class FleetProvider extends ChangeNotifier {
   Future<void> initialize() async {
     _isLoading = true;
     notifyListeners();
+    final savedUrl = await _db.getSetting('server_url');
+    if (savedUrl != null && savedUrl.trim().isNotEmpty) {
+      _serverUrl = savedUrl.trim();
+      syncService.baseUrl = _serverUrl;
+    }
     await reloadAll();
     _isLoading = false;
     notifyListeners();
+    unawaited(_syncInitialCatalogToMySql());
+  }
+
+  Future<void> _syncInitialCatalogToMySql() async {
+    final ok = await syncService.checkHealth();
+    _isServerConnected = ok;
+    if (ok) {
+      await syncService.syncTollStations(_tollStations);
+      for (final trip in _trips) {
+        final v = getVehicleById(trip.vehicleId);
+        final d = getDriverById(trip.driverId);
+        await syncService.pushTrip(
+          trip: trip,
+          vehiclePlate: v?.plateNumber ?? 'UNKNOWN',
+          driverName: d?.fullName ?? '',
+        );
+      }
+      _remoteLiveVehicles = await syncService.fetchLivePositions();
+    }
+    notifyListeners();
+  }
+
+  Future<bool> setServerUrl(String url) async {
+    final clean = url.trim();
+    if (clean.isEmpty) return false;
+    _serverUrl = clean;
+    syncService.baseUrl = clean;
+    await _db.saveSetting('server_url', clean);
+    final ok = await testServerConnection();
+    if (ok) {
+      unawaited(_syncInitialCatalogToMySql());
+    }
+    return ok;
+  }
+
+  Future<bool> testServerConnection() async {
+    _isServerConnected = await syncService.checkHealth();
+    notifyListeners();
+    return _isServerConnected;
+  }
+
+  Future<void> refreshRemoteLivePositions() async {
+    final list = await syncService.fetchLivePositions();
+    if (list.isNotEmpty) {
+      _remoteLiveVehicles = list;
+      _isServerConnected = true;
+      notifyListeners();
+    }
   }
 
   Future<void> reloadAll() async {
@@ -163,6 +226,7 @@ class FleetProvider extends ChangeNotifier {
       await _db.updateTollStation(station);
     }
     await reloadAll();
+    unawaited(syncService.syncTollStations(_tollStations));
   }
 
   Future<void> deleteTollStation(int id) async {
@@ -180,6 +244,13 @@ class FleetProvider extends ChangeNotifier {
       id = trip.id!;
     }
     await reloadAll();
+    final v = getVehicleById(trip.vehicleId);
+    final d = getDriverById(trip.driverId);
+    unawaited(syncService.pushTrip(
+      trip: trip.copyWith(id: id),
+      vehiclePlate: v?.plateNumber ?? 'UNKNOWN',
+      driverName: d?.fullName ?? '',
+    ));
     return id;
   }
 
@@ -208,6 +279,11 @@ class FleetProvider extends ChangeNotifier {
       await _db.updateDriver(driver.copyWith(status: DriverStatus.driving));
     }
     await reloadAll();
+    unawaited(syncService.pushTrip(
+      trip: updated,
+      vehiclePlate: vehicle?.plateNumber ?? 'UNKNOWN',
+      driverName: driver?.fullName ?? '',
+    ));
   }
 
   Future<void> completeTrip(Trip trip) async {
@@ -253,6 +329,11 @@ class FleetProvider extends ChangeNotifier {
     }
 
     await reloadAll();
+    unawaited(syncService.pushTrip(
+      trip: updated,
+      vehiclePlate: vehicle?.plateNumber ?? 'UNKNOWN',
+      driverName: driver?.fullName ?? '',
+    ));
   }
 
   Future<void> cancelTrip(Trip trip) async {
@@ -271,6 +352,11 @@ class FleetProvider extends ChangeNotifier {
       await _db.updateDriver(driver.copyWith(status: DriverStatus.available));
     }
     await reloadAll();
+    unawaited(syncService.pushTrip(
+      trip: trip.copyWith(status: TripStatus.cancelled),
+      vehiclePlate: vehicle?.plateNumber ?? 'UNKNOWN',
+      driverName: driver?.fullName ?? '',
+    ));
   }
 
   // ==================== LIVE GPS TRACKING & SIMULATION ====================
@@ -370,21 +456,27 @@ class FleetProvider extends ChangeNotifier {
     final vehicle = getVehicleById(trip.vehicleId);
     final fee = station.feeForMultiplier(vehicle?.tollMultiplier ?? 1.0);
 
-    await _db.insertTollLog(
-      TripTollLog(
-        tripId: trip.id!,
-        vehicleId: trip.vehicleId,
-        tollStationId: station.id!,
-        stationName: station.name,
-        feeVnd: fee,
-        passedAt: DateTime.now(),
-        autoDetected: false,
-      ),
+    final log = TripTollLog(
+      tripId: trip.id!,
+      vehicleId: trip.vehicleId,
+      tollStationId: station.id!,
+      stationName: station.name,
+      feeVnd: fee,
+      passedAt: DateTime.now(),
+      autoDetected: false,
     );
+    await _db.insertTollLog(log);
 
     final updatedTollTotal = trip.totalTollFeeVnd + fee;
-    await _db.updateTrip(trip.copyWith(totalTollFeeVnd: updatedTollTotal));
+    final updatedTrip = trip.copyWith(totalTollFeeVnd: updatedTollTotal);
+    await _db.updateTrip(updatedTrip);
     await reloadAll();
+
+    unawaited(syncService.pushTollLog(
+      tripCode: updatedTrip.code,
+      vehiclePlate: vehicle?.plateNumber ?? 'UNKNOWN',
+      log: log,
+    ));
   }
 
   Future<void> _recordPointForTrip(
@@ -423,6 +515,7 @@ class FleetProvider extends ChangeNotifier {
 
     // Tự động kiểm tra đi qua trạm thu phí (geofence)
     double addedToll = 0;
+    final newlyDetectedLogs = <TripTollLog>[];
     for (final station in _tollStations) {
       if (station.id == null) continue;
       final dist = locationService.distanceMeters(point, station.latLng);
@@ -443,6 +536,7 @@ class FleetProvider extends ChangeNotifier {
           );
           await _db.insertTollLog(log);
           _tollLogs = [log, ..._tollLogs];
+          newlyDetectedLogs.add(log);
           addedToll += fee;
         }
       }
@@ -464,6 +558,43 @@ class FleetProvider extends ChangeNotifier {
     await _db.updateTrip(trip);
     _trips[tripIndex] = trip;
     notifyListeners();
+
+    // Đẩy tọa độ GPS & trạm BOT mới phát hiện lên MySQL Server (không chặn UI nếu mất mạng)
+    final driver = getDriverById(trip.driverId);
+    final plate = vehicle?.plateNumber ?? 'UNKNOWN';
+    unawaited(_pushTrackingUpdateToMySql(
+      trip: trip,
+      vehiclePlate: plate,
+      driverName: driver?.fullName ?? '',
+      point: track,
+      newLogs: newlyDetectedLogs,
+    ));
+  }
+
+  Future<void> _pushTrackingUpdateToMySql({
+    required Trip trip,
+    required String vehiclePlate,
+    required String driverName,
+    required TripTrackPoint point,
+    required List<TripTollLog> newLogs,
+  }) async {
+    final ok = await syncService.pushTrackPoint(
+      trip: trip,
+      vehiclePlate: vehiclePlate,
+      driverName: driverName,
+      point: point,
+    );
+    if (ok != _isServerConnected) {
+      _isServerConnected = ok;
+      notifyListeners();
+    }
+    for (final log in newLogs) {
+      await syncService.pushTollLog(
+        tripCode: trip.code,
+        vehiclePlate: vehiclePlate,
+        log: log,
+      );
+    }
   }
 
   List<LatLng> _buildDenseSimulationPath(List<LatLng> source) {
