@@ -1,0 +1,544 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
+
+import '../core/constants/app_constants.dart';
+import '../database/database_helper.dart';
+import '../models/driver.dart';
+import '../models/toll_station.dart';
+import '../models/trip.dart';
+import '../models/trip_toll_log.dart';
+import '../models/trip_track_point.dart';
+import '../models/vehicle.dart';
+import '../services/cost_calculator_service.dart';
+import '../services/location_service.dart';
+import '../services/routing_service.dart';
+
+class VehicleCostStat {
+  final Vehicle vehicle;
+  final int tripCount;
+  final double totalDistanceKm;
+  final double totalTollFeeVnd;
+  final int tollPassCount;
+  final double totalFuelCostVnd;
+  final double totalFuelLiters;
+
+  const VehicleCostStat({
+    required this.vehicle,
+    required this.tripCount,
+    required this.totalDistanceKm,
+    required this.totalTollFeeVnd,
+    required this.tollPassCount,
+    required this.totalFuelCostVnd,
+    required this.totalFuelLiters,
+  });
+
+  double get totalCostVnd => totalTollFeeVnd + totalFuelCostVnd;
+}
+
+class FleetProvider extends ChangeNotifier {
+  final DatabaseHelper _db = DatabaseHelper.instance;
+  final LocationService locationService = LocationService();
+  final RoutingService routingService = RoutingService();
+
+  List<Vehicle> _vehicles = [];
+  List<Driver> _drivers = [];
+  List<TollStation> _tollStations = [];
+  List<Trip> _trips = [];
+  List<TripTollLog> _tollLogs = [];
+
+  bool _isLoading = false;
+  LatLng? _currentDevicePosition;
+  String? _locationError;
+
+  // Tracking state cho chuyến đang chạy
+  int? _trackingTripId;
+  bool _isSimulating = false;
+  List<TripTrackPoint> _activeTrackPoints = [];
+  StreamSubscription<Position>? _gpsSub;
+  Timer? _simulationTimer;
+  int _simulationIndex = 0;
+
+  List<Vehicle> get vehicles => _vehicles;
+  List<Driver> get drivers => _drivers;
+  List<TollStation> get tollStations => _tollStations;
+  List<Trip> get trips => _trips;
+  List<TripTollLog> get tollLogs => _tollLogs;
+
+  bool get isLoading => _isLoading;
+  LatLng? get currentDevicePosition => _currentDevicePosition;
+  String? get locationError => _locationError;
+
+  int? get trackingTripId => _trackingTripId;
+  bool get isTracking => _trackingTripId != null;
+  bool get isSimulating => _isSimulating;
+  List<TripTrackPoint> get activeTrackPoints => _activeTrackPoints;
+
+  Future<void> initialize() async {
+    _isLoading = true;
+    notifyListeners();
+    await reloadAll();
+    _isLoading = false;
+    notifyListeners();
+  }
+
+  Future<void> reloadAll() async {
+    _vehicles = await _db.getVehicles();
+    _drivers = await _db.getDrivers();
+    _tollStations = await _db.getTollStations();
+    _trips = await _db.getTrips();
+    _tollLogs = await _db.getTollLogs();
+    notifyListeners();
+  }
+
+  Vehicle? getVehicleById(int id) {
+    for (final v in _vehicles) {
+      if (v.id == id) return v;
+    }
+    return null;
+  }
+
+  Driver? getDriverById(int id) {
+    for (final d in _drivers) {
+      if (d.id == id) return d;
+    }
+    return null;
+  }
+
+  List<TripTollLog> getTollLogsForTrip(int tripId) =>
+      _tollLogs.where((l) => l.tripId == tripId).toList();
+
+  Future<List<TripTrackPoint>> getTrackPointsForTrip(int tripId) =>
+      _db.getTrackPoints(tripId);
+
+  // ==================== LOCATION ====================
+  Future<LatLng?> refreshCurrentLocation() async {
+    final result = await locationService.ensurePermissionAndGetCurrentPosition();
+    if (result.isSuccess) {
+      _currentDevicePosition = result.position;
+      _locationError = null;
+    } else {
+      _locationError = result.errorMessage;
+    }
+    notifyListeners();
+    return _currentDevicePosition;
+  }
+
+  // ==================== VEHICLE CRUD ====================
+  Future<void> saveVehicle(Vehicle vehicle) async {
+    if (vehicle.id == null) {
+      await _db.insertVehicle(vehicle);
+    } else {
+      await _db.updateVehicle(vehicle);
+    }
+    await reloadAll();
+  }
+
+  Future<void> deleteVehicle(int id) async {
+    await _db.deleteVehicle(id);
+    await reloadAll();
+  }
+
+  // ==================== DRIVER CRUD ====================
+  Future<void> saveDriver(Driver driver) async {
+    if (driver.id == null) {
+      await _db.insertDriver(driver);
+    } else {
+      await _db.updateDriver(driver);
+    }
+    await reloadAll();
+  }
+
+  Future<void> deleteDriver(int id) async {
+    await _db.deleteDriver(id);
+    await reloadAll();
+  }
+
+  // ==================== TOLL STATION CRUD ====================
+  Future<void> saveTollStation(TollStation station) async {
+    if (station.id == null) {
+      await _db.insertTollStation(station);
+    } else {
+      await _db.updateTollStation(station);
+    }
+    await reloadAll();
+  }
+
+  Future<void> deleteTollStation(int id) async {
+    await _db.deleteTollStation(id);
+    await reloadAll();
+  }
+
+  // ==================== TRIP CRUD & LIFECYCLE ====================
+  Future<int> saveTrip(Trip trip) async {
+    int id;
+    if (trip.id == null) {
+      id = await _db.insertTrip(trip);
+    } else {
+      await _db.updateTrip(trip);
+      id = trip.id!;
+    }
+    await reloadAll();
+    return id;
+  }
+
+  Future<void> deleteTrip(int id) async {
+    if (_trackingTripId == id) {
+      await stopTracking();
+    }
+    await _db.deleteTrip(id);
+    await reloadAll();
+  }
+
+  Future<void> startTrip(Trip trip) async {
+    if (trip.id == null) return;
+    final updated = trip.copyWith(
+      status: TripStatus.inProgress,
+      startedAt: trip.startedAt ?? DateTime.now(),
+    );
+    await _db.updateTrip(updated);
+
+    final vehicle = getVehicleById(trip.vehicleId);
+    if (vehicle != null) {
+      await _db.updateVehicle(vehicle.copyWith(status: VehicleStatus.onTrip));
+    }
+    final driver = getDriverById(trip.driverId);
+    if (driver != null) {
+      await _db.updateDriver(driver.copyWith(status: DriverStatus.driving));
+    }
+    await reloadAll();
+  }
+
+  Future<void> completeTrip(Trip trip) async {
+    if (trip.id == null) return;
+    if (_trackingTripId == trip.id) {
+      await stopTracking();
+    }
+
+    final vehicle = getVehicleById(trip.vehicleId);
+    final distanceKm = trip.actualDistanceKm > 0
+        ? trip.actualDistanceKm
+        : trip.plannedDistanceKm;
+
+    final fuelBreakdown = CostCalculatorService.calculateFuelCost(
+      distanceKm: distanceKm,
+      consumptionPer100Km: vehicle?.fuelConsumptionPer100Km ?? 10,
+      fuelPricePerLiter: trip.fuelPricePerLiter,
+    );
+
+    final completedWaypoints =
+        trip.waypoints.map((w) => w.copyWith(isCompleted: true)).toList();
+
+    final updated = trip.copyWith(
+      status: TripStatus.completed,
+      completedAt: DateTime.now(),
+      waypoints: completedWaypoints,
+      actualDistanceKm: distanceKm,
+      actualFuelCostVnd: fuelBreakdown.fuelCostVnd,
+    );
+    await _db.updateTrip(updated);
+
+    if (vehicle != null) {
+      await _db.updateVehicle(
+        vehicle.copyWith(
+          status: VehicleStatus.available,
+          odometerKm: vehicle.odometerKm + distanceKm,
+        ),
+      );
+    }
+    final driver = getDriverById(trip.driverId);
+    if (driver != null) {
+      await _db.updateDriver(driver.copyWith(status: DriverStatus.available));
+    }
+
+    await reloadAll();
+  }
+
+  Future<void> cancelTrip(Trip trip) async {
+    if (trip.id == null) return;
+    if (_trackingTripId == trip.id) {
+      await stopTracking();
+    }
+    await _db.updateTrip(trip.copyWith(status: TripStatus.cancelled));
+
+    final vehicle = getVehicleById(trip.vehicleId);
+    if (vehicle != null && vehicle.status == VehicleStatus.onTrip) {
+      await _db.updateVehicle(vehicle.copyWith(status: VehicleStatus.available));
+    }
+    final driver = getDriverById(trip.driverId);
+    if (driver != null && driver.status == DriverStatus.driving) {
+      await _db.updateDriver(driver.copyWith(status: DriverStatus.available));
+    }
+    await reloadAll();
+  }
+
+  // ==================== LIVE GPS TRACKING & SIMULATION ====================
+  Future<String?> startRealGpsTracking(Trip trip) async {
+    if (trip.id == null) return 'Chuyến đi chưa được lưu.';
+    await stopTracking();
+
+    final check = await locationService.ensurePermissionAndGetCurrentPosition();
+    if (!check.isSuccess) {
+      return check.errorMessage;
+    }
+
+    if (trip.status == TripStatus.scheduled) {
+      await startTrip(trip);
+    }
+
+    _trackingTripId = trip.id;
+    _isSimulating = false;
+    _activeTrackPoints = await _db.getTrackPoints(trip.id!);
+
+    if (check.position != null) {
+      await _recordPointForTrip(trip.id!, check.position!, 0);
+    }
+
+    _gpsSub = locationService
+        .getPositionStream(distanceFilterMeters: 20)
+        .listen((pos) async {
+      if (_trackingTripId != trip.id) return;
+      final speedKmh = (pos.speed >= 0 ? pos.speed : 0) * 3.6;
+      await _recordPointForTrip(
+        trip.id!,
+        LatLng(pos.latitude, pos.longitude),
+        speedKmh,
+      );
+    });
+
+    notifyListeners();
+    return null;
+  }
+
+  Future<void> startSimulatedTracking(Trip trip) async {
+    if (trip.id == null) return;
+    await stopTracking();
+
+    if (trip.status == TripStatus.scheduled) {
+      await startTrip(trip);
+    }
+
+    final routePoints = _buildDenseSimulationPath(
+      trip.plannedPolyline.isNotEmpty
+          ? trip.plannedPolyline
+          : trip.waypoints.map((w) => w.latLng).toList(),
+    );
+    if (routePoints.isEmpty) return;
+
+    _trackingTripId = trip.id;
+    _isSimulating = true;
+    _activeTrackPoints = await _db.getTrackPoints(trip.id!);
+    _simulationIndex = 0;
+
+    // Ghi nhận điểm đầu tiên ngay lập tức
+    await _recordPointForTrip(trip.id!, routePoints.first, 45);
+    _simulationIndex = 1;
+
+    _simulationTimer =
+        Timer.periodic(const Duration(milliseconds: 900), (timer) async {
+      if (_trackingTripId != trip.id || _simulationIndex >= routePoints.length) {
+        timer.cancel();
+        _isSimulating = false;
+        notifyListeners();
+        return;
+      }
+      final nextPoint = routePoints[_simulationIndex++];
+      await _recordPointForTrip(trip.id!, nextPoint, 48);
+    });
+
+    notifyListeners();
+  }
+
+  Future<void> stopTracking() async {
+    await _gpsSub?.cancel();
+    _gpsSub = null;
+    _simulationTimer?.cancel();
+    _simulationTimer = null;
+    _isSimulating = false;
+    _trackingTripId = null;
+    notifyListeners();
+  }
+
+  Future<void> recordManualTollPass(Trip trip, TollStation station) async {
+    if (trip.id == null || station.id == null) return;
+    final alreadyPassed = _tollLogs.any(
+      (l) => l.tripId == trip.id && l.tollStationId == station.id,
+    );
+    if (alreadyPassed) return;
+
+    final vehicle = getVehicleById(trip.vehicleId);
+    final fee = station.feeForMultiplier(vehicle?.tollMultiplier ?? 1.0);
+
+    await _db.insertTollLog(
+      TripTollLog(
+        tripId: trip.id!,
+        vehicleId: trip.vehicleId,
+        tollStationId: station.id!,
+        stationName: station.name,
+        feeVnd: fee,
+        passedAt: DateTime.now(),
+        autoDetected: false,
+      ),
+    );
+
+    final updatedTollTotal = trip.totalTollFeeVnd + fee;
+    await _db.updateTrip(trip.copyWith(totalTollFeeVnd: updatedTollTotal));
+    await reloadAll();
+  }
+
+  Future<void> _recordPointForTrip(
+    int tripId,
+    LatLng point,
+    double speedKmh,
+  ) async {
+    final track = TripTrackPoint(
+      tripId: tripId,
+      latitude: point.latitude,
+      longitude: point.longitude,
+      speedKmh: speedKmh,
+      recordedAt: DateTime.now(),
+    );
+    await _db.insertTrackPoint(track);
+    _activeTrackPoints = [..._activeTrackPoints, track];
+    _currentDevicePosition = point;
+
+    final tripIndex = _trips.indexWhere((t) => t.id == tripId);
+    if (tripIndex == -1) {
+      notifyListeners();
+      return;
+    }
+    var trip = _trips[tripIndex];
+    final vehicle = getVehicleById(trip.vehicleId);
+
+    // Cập nhật quãng đường lưu vết & chi phí xăng thực tế
+    final actualKm = locationService.calculatePolylineDistanceKm(
+      _activeTrackPoints.map((e) => e.latLng).toList(),
+    );
+    final fuelCost = CostCalculatorService.calculateFuelCost(
+      distanceKm: actualKm,
+      consumptionPer100Km: vehicle?.fuelConsumptionPer100Km ?? 10,
+      fuelPricePerLiter: trip.fuelPricePerLiter,
+    ).fuelCostVnd;
+
+    // Tự động kiểm tra đi qua trạm thu phí (geofence)
+    double addedToll = 0;
+    for (final station in _tollStations) {
+      if (station.id == null) continue;
+      final dist = locationService.distanceMeters(point, station.latLng);
+      if (dist <= AppConstants.tollDetectionRadiusMeters) {
+        final alreadyLogged = _tollLogs.any(
+          (l) => l.tripId == tripId && l.tollStationId == station.id,
+        );
+        if (!alreadyLogged) {
+          final fee = station.feeForMultiplier(vehicle?.tollMultiplier ?? 1.0);
+          final log = TripTollLog(
+            tripId: tripId,
+            vehicleId: trip.vehicleId,
+            tollStationId: station.id!,
+            stationName: station.name,
+            feeVnd: fee,
+            passedAt: DateTime.now(),
+            autoDetected: true,
+          );
+          await _db.insertTollLog(log);
+          _tollLogs = [log, ..._tollLogs];
+          addedToll += fee;
+        }
+      }
+    }
+
+    // Tự động đánh dấu hoàn thành điểm dừng nếu xe tới gần (< 500m)
+    final updatedWaypoints = trip.waypoints.map((w) {
+      if (w.isCompleted) return w;
+      final dist = locationService.distanceMeters(point, w.latLng);
+      return dist <= 500 ? w.copyWith(isCompleted: true) : w;
+    }).toList();
+
+    trip = trip.copyWith(
+      actualDistanceKm: actualKm,
+      actualFuelCostVnd: fuelCost,
+      totalTollFeeVnd: trip.totalTollFeeVnd + addedToll,
+      waypoints: updatedWaypoints,
+    );
+    await _db.updateTrip(trip);
+    _trips[tripIndex] = trip;
+    notifyListeners();
+  }
+
+  List<LatLng> _buildDenseSimulationPath(List<LatLng> source) {
+    if (source.length < 2) return source;
+    final dense = <LatLng>[];
+    const stepMeters = 1200.0;
+    for (var i = 0; i < source.length - 1; i++) {
+      final a = source[i];
+      final b = source[i + 1];
+      final dist = locationService.distanceMeters(a, b);
+      final steps = (dist / stepMeters).ceil().clamp(1, 20);
+      for (var s = 0; s < steps; s++) {
+        final t = s / steps;
+        dense.add(
+          LatLng(
+            a.latitude + (b.latitude - a.latitude) * t,
+            a.longitude + (b.longitude - a.longitude) * t,
+          ),
+        );
+      }
+    }
+    dense.add(source.last);
+    return dense;
+  }
+
+  // ==================== STATISTICS ====================
+  List<VehicleCostStat> getVehicleCostStats() {
+    return _vehicles.map((vehicle) {
+      final vehicleTrips = _trips
+          .where((t) =>
+              t.vehicleId == vehicle.id && t.status != TripStatus.cancelled)
+          .toList();
+      final vehicleTollLogs =
+          _tollLogs.where((l) => l.vehicleId == vehicle.id).toList();
+
+      double totalDist = 0;
+      double totalFuelCost = 0;
+      for (final t in vehicleTrips) {
+        final km = t.actualDistanceKm > 0
+            ? t.actualDistanceKm
+            : t.plannedDistanceKm;
+        totalDist += km;
+        totalFuelCost += t.effectiveFuelCost;
+      }
+
+      final totalTollFromLogs =
+          vehicleTollLogs.fold<double>(0, (sum, l) => sum + l.feeVnd);
+      // Nếu có chuyến đi dự kiến có phí trạm nhưng chưa có log thực tế, lấy từ log thực tế cho thống kê trạm đã qua
+      final totalLiters = (totalDist * vehicle.fuelConsumptionPer100Km) / 100.0;
+
+      return VehicleCostStat(
+        vehicle: vehicle,
+        tripCount: vehicleTrips.length,
+        totalDistanceKm: totalDist,
+        totalTollFeeVnd: totalTollFromLogs,
+        tollPassCount: vehicleTollLogs.length,
+        totalFuelCostVnd: totalFuelCost,
+        totalFuelLiters: totalLiters,
+      );
+    }).toList();
+  }
+
+  double get totalSystemFuelCost =>
+      getVehicleCostStats().fold(0, (s, e) => s + e.totalFuelCostVnd);
+
+  double get totalSystemTollCost =>
+      _tollLogs.fold(0, (s, e) => s + e.feeVnd);
+
+  double get totalSystemDistanceKm =>
+      getVehicleCostStats().fold(0, (s, e) => s + e.totalDistanceKm);
+
+  @override
+  void dispose() {
+    _gpsSub?.cancel();
+    _simulationTimer?.cancel();
+    super.dispose();
+  }
+}
