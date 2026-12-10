@@ -7,7 +7,10 @@ class AppConstants {
   static const String osmTileUrl = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
   static const String userAgentPackageName = 'com.example.fleet_delivery_app';
   static const String osrmBaseUrl = 'https://router.project-osrm.org';
+  static const String osrmMirrorBaseUrl =
+      'https://routing.openstreetmap.de/routed-car';
   static const String defaultApiBaseUrl = 'http://192.168.0.148:3000';
+  static const double maxAcceptableGpsAccuracyMeters = 45.0;
 
   // Giá nhiên liệu tham khảo mặc định (VNĐ/lít)
   static const double defaultGasolinePriceVnd = 21500;

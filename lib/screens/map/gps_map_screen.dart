@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../models/trip.dart';
-import '../../models/trip_track_point.dart';
 import '../../providers/fleet_provider.dart';
 import '../../widgets/fleet_header.dart';
 import '../../widgets/osm_route_map.dart';
@@ -22,6 +22,8 @@ class GpsMapScreen extends StatefulWidget {
 
 class _GpsMapScreenState extends State<GpsMapScreen> {
   int? _selectedTripId;
+  int? _hydratedTripId;
+  List<LatLng> _savedRoadTrack = [];
 
   @override
   void initState() {
@@ -35,7 +37,21 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
     if (widget.focusedTripId != null &&
         widget.focusedTripId != oldWidget.focusedTripId) {
       _selectedTripId = widget.focusedTripId;
+      _hydratedTripId = null;
     }
+  }
+
+  void _scheduleHydrationIfNeeded(FleetProvider provider, Trip trip) {
+    if (trip.id == null || _hydratedTripId == trip.id) return;
+    _hydratedTripId = trip.id;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await provider.ensureRealRoadPolyline(trip);
+      final snapped = await provider.getRoadSnappedTrackForTrip(trip.id!);
+      if (mounted && _hydratedTripId == trip.id) {
+        setState(() => _savedRoadTrack = snapped);
+      }
+    });
   }
 
   Trip? _resolveTrip(FleetProvider provider) {
@@ -72,19 +88,26 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
               );
             }
 
+            _scheduleHydrationIfNeeded(provider, trip);
+
             final vehicle = provider.getVehicleById(trip.vehicleId);
             final tollLogs = provider.getTollLogsForTrip(trip.id!);
             final isTrackingThis = provider.trackingTripId == trip.id;
-            final trackPoints = isTrackingThis
-                ? provider.activeTrackPoints
-                : const <TripTrackPoint>[];
-            final trackedLatLngs = trackPoints.map((e) => e.latLng).toList();
-            final currentPos = trackedLatLngs.isNotEmpty
-                ? trackedLatLngs.last
-                : (provider.currentDevicePosition ??
-                    (trip.waypoints.isNotEmpty
-                        ? trip.waypoints.first.latLng
-                        : null));
+            final trackedLatLngs = isTrackingThis
+                ? provider.activeDisplayPolyline
+                : _savedRoadTrack;
+            final trackedCount = isTrackingThis
+                ? provider.activeTrackPoints.length
+                : _savedRoadTrack.length;
+            final currentPos = isTrackingThis &&
+                    provider.activeTrackPoints.isNotEmpty
+                ? provider.activeTrackPoints.last.latLng
+                : (trackedLatLngs.isNotEmpty
+                    ? trackedLatLngs.last
+                    : (provider.currentDevicePosition ??
+                        (trip.waypoints.isNotEmpty
+                            ? trip.waypoints.first.latLng
+                            : null)));
 
             final passedStationIds =
                 tollLogs.map((e) => e.tollStationId).toSet();
@@ -237,7 +260,7 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                                   icon: const Icon(Icons.pause_rounded,
                                       size: 18),
                                   label: Text(
-                                    'Dừng (${trackPoints.length} điểm)',
+                                    'Dừng ($trackedCount điểm)',
                                   ),
                                 ),
                               ],

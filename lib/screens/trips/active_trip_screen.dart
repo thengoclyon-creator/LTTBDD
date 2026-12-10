@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../models/trip.dart';
-import '../../models/trip_track_point.dart';
 import '../../providers/fleet_provider.dart';
 import '../../services/cost_calculator_service.dart';
 import '../../widgets/fleet_header.dart';
@@ -22,20 +22,29 @@ class ActiveTripScreen extends StatefulWidget {
 }
 
 class _ActiveTripScreenState extends State<ActiveTripScreen> {
-  List<TripTrackPoint> _savedTracks = [];
+  List<LatLng> _savedRoadTrack = [];
 
   @override
   void initState() {
     super.initState();
-    _loadTracks();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _initTripMap());
+  }
+
+  Future<void> _initTripMap() async {
+    final provider = context.read<FleetProvider>();
+    final idx = provider.trips.indexWhere((t) => t.id == widget.tripId);
+    if (idx != -1) {
+      await provider.ensureRealRoadPolyline(provider.trips[idx]);
+    }
+    await _loadTracks();
   }
 
   Future<void> _loadTracks() async {
-    final tracks = await context
+    final snapped = await context
         .read<FleetProvider>()
-        .getTrackPointsForTrip(widget.tripId);
+        .getRoadSnappedTrackForTrip(widget.tripId);
     if (mounted) {
-      setState(() => _savedTracks = tracks);
+      setState(() => _savedRoadTrack = snapped);
     }
   }
 
@@ -67,15 +76,21 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
         final tollLogs = provider.getTollLogsForTrip(trip.id!);
 
         final isTrackingThisTrip = provider.trackingTripId == trip.id;
-        final trackPoints =
-            isTrackingThisTrip ? provider.activeTrackPoints : _savedTracks;
-        final trackedLatLngs = trackPoints.map((e) => e.latLng).toList();
-        final currentPos = trackedLatLngs.isNotEmpty
-            ? trackedLatLngs.last
-            : (provider.currentDevicePosition ??
-                (trip.waypoints.isNotEmpty
-                    ? trip.waypoints.first.latLng
-                    : null));
+        final trackedLatLngs = isTrackingThisTrip
+            ? provider.activeDisplayPolyline
+            : _savedRoadTrack;
+        final trackedCount = isTrackingThisTrip
+            ? provider.activeTrackPoints.length
+            : _savedRoadTrack.length;
+        final currentPos = isTrackingThisTrip &&
+                provider.activeTrackPoints.isNotEmpty
+            ? provider.activeTrackPoints.last.latLng
+            : (trackedLatLngs.isNotEmpty
+                ? trackedLatLngs.last
+                : (provider.currentDevicePosition ??
+                    (trip.waypoints.isNotEmpty
+                        ? trip.waypoints.first.latLng
+                        : null)));
 
         final distKm = trip.actualDistanceKm > 0
             ? trip.actualDistanceKm
@@ -256,7 +271,7 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
                                       icon: const Icon(Icons.pause_rounded,
                                           size: 18),
                                       label: Text(
-                                        'Tạm dừng (${trackPoints.length} điểm)',
+                                        'Tạm dừng ($trackedCount điểm)',
                                       ),
                                     ),
                                   ],

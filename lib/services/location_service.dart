@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
@@ -40,7 +41,7 @@ class LocationService {
     try {
       final pos = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
-          accuracy: LocationAccuracy.high,
+          accuracy: LocationAccuracy.bestForNavigation,
           timeLimit: Duration(seconds: 10),
         ),
       );
@@ -52,11 +53,20 @@ class LocationService {
     }
   }
 
-  Stream<Position> getPositionStream({int distanceFilterMeters = 15}) {
-    final settings = LocationSettings(
-      accuracy: LocationAccuracy.high,
-      distanceFilter: distanceFilterMeters,
-    );
+  Stream<Position> getPositionStream({int distanceFilterMeters = 8}) {
+    late final LocationSettings settings;
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      settings = AndroidSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilter: distanceFilterMeters,
+        intervalDuration: const Duration(seconds: 2),
+      );
+    } else {
+      settings = LocationSettings(
+        accuracy: LocationAccuracy.bestForNavigation,
+        distanceFilter: distanceFilterMeters,
+      );
+    }
     return Geolocator.getPositionStream(locationSettings: settings);
   }
 
