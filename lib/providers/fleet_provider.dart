@@ -60,16 +60,16 @@ class FleetProvider extends ChangeNotifier {
   LatLng? _currentDevicePosition;
   String? _locationError;
 
-  // Tracking state cho chuyến đang chạy
-  int? _trackingTripId;
-  bool _isSimulating = false;
-  List<TripTrackPoint> _activeTrackPoints = [];
-  List<LatLng> _snappedTrackPolyline = [];
-  bool _isSnappingTrack = false;
+  // Tracking state cho các chuyến đang chạy (hỗ trợ mô phỏng nhiều xe cùng lúc)
+  int? _focusedTrackingTripId;
+  int? _gpsTrackingTripId;
+  final Map<int, List<TripTrackPoint>> _trackPointsByTrip = {};
+  final Map<int, List<LatLng>> _snappedByTrip = {};
+  final Set<int> _snappingTripIds = {};
   StreamSubscription<Position>? _gpsSub;
-  Timer? _simulationTimer;
+  final Map<int, Timer> _simTimers = {};
+  final Map<int, int> _simIndices = {};
   Timer? _remotePollTimer;
-  int _simulationIndex = 0;
 
   List<Vehicle> get vehicles => _vehicles;
   List<Driver> get drivers => _drivers;
@@ -85,13 +85,38 @@ class FleetProvider extends ChangeNotifier {
   LatLng? get currentDevicePosition => _currentDevicePosition;
   String? get locationError => _locationError;
 
-  int? get trackingTripId => _trackingTripId;
-  bool get isTracking => _trackingTripId != null;
-  bool get isSimulating => _isSimulating;
-  List<TripTrackPoint> get activeTrackPoints => _activeTrackPoints;
-  List<LatLng> get activeDisplayPolyline => _snappedTrackPolyline.length >= 2
-      ? _snappedTrackPolyline
-      : _activeTrackPoints.map((e) => e.latLng).toList();
+  int? get trackingTripId =>
+      _focusedTrackingTripId ??
+      _gpsTrackingTripId ??
+      (_simTimers.isNotEmpty ? _simTimers.keys.last : null);
+  bool get isTracking => _gpsTrackingTripId != null || _simTimers.isNotEmpty;
+  bool get isSimulating =>
+      trackingTripId != null && _simTimers.containsKey(trackingTripId);
+  List<TripTrackPoint> get activeTrackPoints =>
+      trackPointsForActiveTrip(trackingTripId);
+  List<LatLng> get activeDisplayPolyline =>
+      displayPolylineForTrip(trackingTripId);
+
+  bool isTripTracked(int? tripId) =>
+      tripId != null &&
+      (_gpsTrackingTripId == tripId || _simTimers.containsKey(tripId));
+
+  bool isTripSimulating(int? tripId) =>
+      tripId != null && _simTimers.containsKey(tripId);
+
+  List<TripTrackPoint> trackPointsForActiveTrip(int? tripId) {
+    if (tripId == null) return const [];
+    return _trackPointsByTrip[tripId] ?? const [];
+  }
+
+  List<LatLng> displayPolylineForTrip(int? tripId) {
+    if (tripId == null) return const [];
+    final snapped = _snappedByTrip[tripId];
+    if (snapped != null && snapped.length >= 2) return snapped;
+    return (_trackPointsByTrip[tripId] ?? const [])
+        .map((e) => e.latLng)
+        .toList();
+  }
 
   Future<void> initialize() async {
     _isLoading = true;
@@ -362,10 +387,8 @@ class FleetProvider extends ChangeNotifier {
 
   Future<void> clearTripTracks(int tripId) async {
     await _db.clearTrackPoints(tripId);
-    if (_trackingTripId == tripId) {
-      _activeTrackPoints = [];
-      _snappedTrackPolyline = [];
-    }
+    _trackPointsByTrip.remove(tripId);
+    _snappedByTrip.remove(tripId);
     notifyListeners();
   }
 
@@ -479,8 +502,8 @@ class FleetProvider extends ChangeNotifier {
   Future<void> deleteTrip(int id) async {
     final tripIdx = _trips.indexWhere((t) => t.id == id);
     final tripCode = tripIdx != -1 ? _trips[tripIdx].code : null;
-    if (_trackingTripId == id) {
-      await stopTracking();
+    if (isTripTracked(id)) {
+      await stopTracking(id);
     }
     await _db.deleteTrip(id);
     await reloadAll();
@@ -515,8 +538,8 @@ class FleetProvider extends ChangeNotifier {
 
   Future<void> completeTrip(Trip trip) async {
     if (trip.id == null) return;
-    if (_trackingTripId == trip.id) {
-      await stopTracking();
+    if (isTripTracked(trip.id)) {
+      await stopTracking(trip.id);
     }
 
     final vehicle = getVehicleById(trip.vehicleId);
@@ -571,8 +594,8 @@ class FleetProvider extends ChangeNotifier {
 
   Future<void> cancelTrip(Trip trip) async {
     if (trip.id == null) return;
-    if (_trackingTripId == trip.id) {
-      await stopTracking();
+    if (isTripTracked(trip.id)) {
+      await stopTracking(trip.id);
     }
     final updated = trip.copyWith(status: TripStatus.cancelled);
     await _db.updateTrip(updated);
@@ -622,51 +645,60 @@ class FleetProvider extends ChangeNotifier {
       }
     }
 
-    await stopTracking();
+    if (_gpsTrackingTripId != null) {
+      await stopTracking(_gpsTrackingTripId);
+    }
+    if (_simTimers.containsKey(trip.id)) {
+      await stopTracking(trip.id);
+    }
 
     if (trip.status == TripStatus.scheduled) {
       await startTrip(trip);
     }
 
     final hydrated = await ensureRealRoadPolyline(trip);
-    _trackingTripId = hydrated.id;
-    _isSimulating = false;
-    _activeTrackPoints = await _sanitizeTrackPointsForTrip(
+    final tripId = hydrated.id!;
+    _gpsTrackingTripId = tripId;
+    _focusedTrackingTripId = tripId;
+    final sanitized = await _sanitizeTrackPointsForTrip(
       hydrated,
-      await _db.getTrackPoints(hydrated.id!),
+      await _db.getTrackPoints(tripId),
     );
+    _trackPointsByTrip[tripId] = sanitized;
 
     // Nếu vết cũ cách vị trí GPS thật hiện tại > 2km (chuyển từ mô phỏng hoặc vị trí khác), làm mới vết để tránh kẻ đường chéo
-    if (_activeTrackPoints.isNotEmpty &&
+    if (sanitized.isNotEmpty &&
         initialPos != null &&
         locationService.distanceMeters(
-              _activeTrackPoints.last.latLng,
+              sanitized.last.latLng,
               initialPos,
             ) >
             2000) {
-      await _db.clearTrackPoints(hydrated.id!);
-      _activeTrackPoints = [];
+      await _db.clearTrackPoints(tripId);
+      _trackPointsByTrip[tripId] = [];
     }
 
-    _snappedTrackPolyline = [];
-    unawaited(_refreshSnappedActiveTrack());
+    _snappedByTrip[tripId] = [];
+    unawaited(_refreshSnappedTrackForTrip(tripId));
 
     if (initialPos != null) {
-      await _recordPointForTrip(hydrated.id!, initialPos, 0);
+      await _recordPointForTrip(tripId, initialPos, 0);
     }
 
     _gpsSub = locationService
         .getPositionStream(distanceFilterMeters: 8)
         .listen((pos) async {
-      if (_trackingTripId != hydrated.id) return;
-      // Lọc nhiễu GPS trong nhà / sai số > 45m để không vẽ vệt cắt chéo nhà
+      if (_gpsTrackingTripId != tripId) return;
+      // Lọc nhiễu GPS trong nhà / sai số > 120m để không vẽ vệt cắt chéo nhà
       if (pos.accuracy > AppConstants.maxAcceptableGpsAccuracyMeters) return;
 
       final candidate = LatLng(pos.latitude, pos.longitude);
       if (!isPositionReasonableForTrip(candidate, hydrated)) return;
 
-      if (_activeTrackPoints.isNotEmpty) {
-        final prev = _activeTrackPoints.last;
+      final currentList =
+          _trackPointsByTrip[tripId] ?? const <TripTrackPoint>[];
+      if (currentList.isNotEmpty) {
+        final prev = currentList.last;
         final dtSec =
             DateTime.now().difference(prev.recordedAt).inMilliseconds / 1000.0;
         final jumpMeters =
@@ -679,7 +711,7 @@ class FleetProvider extends ChangeNotifier {
       }
 
       final speedKmh = (pos.speed >= 0 ? pos.speed : 0) * 3.6;
-      await _recordPointForTrip(hydrated.id!, candidate, speedKmh);
+      await _recordPointForTrip(tripId, candidate, speedKmh);
     });
 
     notifyListeners();
@@ -688,7 +720,7 @@ class FleetProvider extends ChangeNotifier {
 
   Future<void> startSimulatedTracking(Trip trip) async {
     if (trip.id == null) return;
-    await stopTracking();
+    await stopTracking(trip.id);
 
     var current = _trips.firstWhere((t) => t.id == trip.id, orElse: () => trip);
     if (current.status == TripStatus.scheduled) {
@@ -698,6 +730,7 @@ class FleetProvider extends ChangeNotifier {
     }
 
     final hydrated = await ensureRealRoadPolyline(current);
+    final tripId = hydrated.id!;
     final routePoints = _buildDenseSimulationPath(
       hydrated.plannedPolyline.isNotEmpty
           ? hydrated.plannedPolyline
@@ -706,7 +739,7 @@ class FleetProvider extends ChangeNotifier {
     if (routePoints.isEmpty) return;
 
     // Xóa vết GPS cũ/lệch trước khi mô phỏng để không nối chéo từ điểm cũ về đầu tuyến
-    await _db.clearTrackPoints(hydrated.id!);
+    await _db.clearTrackPoints(tripId);
     final resetTrip = hydrated.copyWith(
       actualDistanceKm: 0,
       actualFuelCostVnd: 0,
@@ -717,46 +750,78 @@ class FleetProvider extends ChangeNotifier {
       _trips[resetIdx] = resetTrip;
     }
 
-    _trackingTripId = hydrated.id;
-    _isSimulating = true;
-    _activeTrackPoints = [];
-    _snappedTrackPolyline = [];
-    _simulationIndex = 0;
+    _focusedTrackingTripId = tripId;
+    _trackPointsByTrip[tripId] = [];
+    _snappedByTrip[tripId] = [];
+    _simIndices[tripId] = 0;
 
     // Ghi nhận điểm đầu tiên ngay lập tức
-    await _recordPointForTrip(hydrated.id!, routePoints.first, 45);
-    _simulationIndex = 1;
+    await _recordPointForTrip(tripId, routePoints.first, 45);
+    _simIndices[tripId] = 1;
 
     final tickMs = routePoints.length > 140 ? 350 : 600;
-    _simulationTimer =
+    _simTimers[tripId] =
         Timer.periodic(Duration(milliseconds: tickMs), (timer) async {
-      if (_trackingTripId != hydrated.id ||
-          _simulationIndex >= routePoints.length) {
+      final idx = _simIndices[tripId] ?? routePoints.length;
+      if (!_simTimers.containsKey(tripId) || idx >= routePoints.length) {
         timer.cancel();
-        _isSimulating = false;
+        _simTimers.remove(tripId);
+        _simIndices.remove(tripId);
+        if (_focusedTrackingTripId == tripId) {
+          _focusedTrackingTripId =
+              _gpsTrackingTripId ??
+              (_simTimers.isNotEmpty ? _simTimers.keys.last : null);
+        }
         notifyListeners();
+        // Khi mô phỏng chạy hết tuyến, cập nhật tốc độ 0 / tạm dừng trên MySQL
+        final latestIdx = _trips.indexWhere((t) => t.id == tripId);
+        if (latestIdx != -1 &&
+            _trips[latestIdx].status == TripStatus.inProgress) {
+          final plate =
+              getVehicleById(_trips[latestIdx].vehicleId)?.plateNumber ??
+                  'UNKNOWN';
+          unawaited(syncService.stopTripTracking(
+            tripCode: _trips[latestIdx].code,
+            vehiclePlate: plate,
+          ));
+        }
         return;
       }
-      final nextPoint = routePoints[_simulationIndex++];
-      await _recordPointForTrip(hydrated.id!, nextPoint, 48);
+      _simIndices[tripId] = idx + 1;
+      final nextPoint = routePoints[idx];
+      await _recordPointForTrip(tripId, nextPoint, 48);
     });
 
     notifyListeners();
   }
 
-  Future<void> stopTracking() async {
-    final prevTripId = _trackingTripId;
-    await _gpsSub?.cancel();
-    _gpsSub = null;
-    _simulationTimer?.cancel();
-    _simulationTimer = null;
-    _isSimulating = false;
-    _trackingTripId = null;
-    _snappedTrackPolyline = [];
+  Future<void> stopTracking([int? tripId]) async {
+    final targetIds = tripId != null
+        ? <int>[tripId]
+        : <int>{
+            if (_gpsTrackingTripId != null) _gpsTrackingTripId!,
+            ..._simTimers.keys,
+          }.toList();
+
+    for (final id in targetIds) {
+      if (_gpsTrackingTripId == id) {
+        await _gpsSub?.cancel();
+        _gpsSub = null;
+        _gpsTrackingTripId = null;
+      }
+      _simTimers.remove(id)?.cancel();
+      _simIndices.remove(id);
+      if (_focusedTrackingTripId == id) {
+        _focusedTrackingTripId = null;
+      }
+    }
+    _focusedTrackingTripId ??=
+        _gpsTrackingTripId ??
+        (_simTimers.isNotEmpty ? _simTimers.keys.last : null);
     notifyListeners();
 
-    if (prevTripId != null) {
-      final idx = _trips.indexWhere((t) => t.id == prevTripId);
+    for (final id in targetIds) {
+      final idx = _trips.indexWhere((t) => t.id == id);
       if (idx != -1) {
         final trip = _trips[idx];
         if (trip.status == TripStatus.inProgress) {
@@ -816,13 +881,17 @@ class FleetProvider extends ChangeNotifier {
       recordedAt: DateTime.now(),
     );
     await _db.insertTrackPoint(track);
-    _activeTrackPoints = [..._activeTrackPoints, track];
+    final updatedList = <TripTrackPoint>[
+      ...(_trackPointsByTrip[tripId] ?? const <TripTrackPoint>[]),
+      track,
+    ];
+    _trackPointsByTrip[tripId] = updatedList;
     _currentDevicePosition = point;
 
-    if (_isSimulating) {
-      _snappedTrackPolyline = _activeTrackPoints.map((e) => e.latLng).toList();
-    } else if (_activeTrackPoints.length >= 2) {
-      unawaited(_refreshSnappedActiveTrack());
+    if (isTripSimulating(tripId)) {
+      _snappedByTrip[tripId] = updatedList.map((e) => e.latLng).toList();
+    } else if (updatedList.length >= 2) {
+      unawaited(_refreshSnappedTrackForTrip(tripId));
     }
 
     final tripIndex = _trips.indexWhere((t) => t.id == tripId);
@@ -835,7 +904,7 @@ class FleetProvider extends ChangeNotifier {
 
     // Cập nhật quãng đường lưu vết & chi phí xăng thực tế
     final actualKm = locationService.calculatePolylineDistanceKm(
-      _activeTrackPoints.map((e) => e.latLng).toList(),
+      updatedList.map((e) => e.latLng).toList(),
     );
     final fuelCost = CostCalculatorService.calculateFuelCost(
       distanceKm: actualKm,
@@ -933,18 +1002,21 @@ class FleetProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> _refreshSnappedActiveTrack() async {
-    if (_isSnappingTrack || _activeTrackPoints.length < 2) return;
-    _isSnappingTrack = true;
+  Future<void> _refreshSnappedTrackForTrip(int tripId) async {
+    final pts = _trackPointsByTrip[tripId];
+    if (_snappingTripIds.contains(tripId) || pts == null || pts.length < 2) {
+      return;
+    }
+    _snappingTripIds.add(tripId);
     try {
-      final raw = _activeTrackPoints.map((e) => e.latLng).toList();
+      final raw = pts.map((e) => e.latLng).toList();
       final snapped = await routingService.snapTrackToRoad(raw);
-      if (snapped.length >= 2 && _trackingTripId != null) {
-        _snappedTrackPolyline = snapped;
+      if (snapped.length >= 2 && isTripTracked(tripId)) {
+        _snappedByTrip[tripId] = snapped;
         notifyListeners();
       }
     } finally {
-      _isSnappingTrack = false;
+      _snappingTripIds.remove(tripId);
     }
   }
 
@@ -1020,7 +1092,10 @@ class FleetProvider extends ChangeNotifier {
   @override
   void dispose() {
     _gpsSub?.cancel();
-    _simulationTimer?.cancel();
+    for (final t in _simTimers.values) {
+      t.cancel();
+    }
+    _simTimers.clear();
     _remotePollTimer?.cancel();
     super.dispose();
   }

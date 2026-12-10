@@ -107,21 +107,21 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
         final driver = provider.getDriverById(trip.driverId);
         final tollLogs = provider.getTollLogsForTrip(trip.id!);
 
-        final isTrackingThisTrip = provider.trackingTripId == trip.id;
+        final isTrackingThisTrip = provider.isTripTracked(trip.id);
+        final activePts = provider.trackPointsForActiveTrip(trip.id);
         final trackedLatLngs = isTrackingThisTrip
-            ? provider.activeDisplayPolyline
+            ? provider.displayPolylineForTrip(trip.id)
             : _savedRoadTrack;
         final trackedCount = isTrackingThisTrip
-            ? provider.activeTrackPoints.length
+            ? activePts.length
             : _savedRoadTrack.length;
         final devicePos = provider.currentDevicePosition;
         final safeDevicePos = (devicePos != null &&
                 provider.isPositionReasonableForTrip(devicePos, trip))
             ? devicePos
             : null;
-        final currentPos = isTrackingThisTrip &&
-                provider.activeTrackPoints.isNotEmpty
-            ? provider.activeTrackPoints.last.latLng
+        final currentPos = isTrackingThisTrip && activePts.isNotEmpty
+            ? activePts.last.latLng
             : (trackedLatLngs.isNotEmpty
                 ? trackedLatLngs.last
                 : (safeDevicePos ??
@@ -314,7 +314,7 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
                                         foregroundColor: AppTheme.amberText,
                                       ),
                                       onPressed: () async {
-                                        await provider.stopTracking();
+                                        await provider.stopTracking(trip.id);
                                         await _loadTracks();
                                       },
                                       icon: const Icon(Icons.pause_rounded,

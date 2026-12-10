@@ -237,8 +237,8 @@ class _RouteOptimizerScreenState extends State<RouteOptimizerScreen> {
     RouteCalculationResult chosenRoute,
     List<TollStation> chosenTolls,
   ) async {
-    if (provider.trackingTripId == trip.id) {
-      await provider.stopTracking();
+    if (provider.isTripTracked(trip.id)) {
+      await provider.stopTracking(trip.id);
     }
     if (trip.id != null) {
       await provider.clearTripTracks(trip.id!);

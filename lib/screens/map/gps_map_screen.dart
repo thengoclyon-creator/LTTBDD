@@ -141,13 +141,13 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
 
   Trip? _resolveTrip(FleetProvider provider) {
     if (provider.trips.isEmpty) return null;
+    if (_selectedTripId != null) {
+      final idx = provider.trips.indexWhere((t) => t.id == _selectedTripId);
+      if (idx != -1) return provider.trips[idx];
+    }
     if (provider.trackingTripId != null) {
       final idx =
           provider.trips.indexWhere((t) => t.id == provider.trackingTripId);
-      if (idx != -1) return provider.trips[idx];
-    }
-    if (_selectedTripId != null) {
-      final idx = provider.trips.indexWhere((t) => t.id == _selectedTripId);
       if (idx != -1) return provider.trips[idx];
     }
     final activeIdx =
@@ -177,21 +177,21 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
 
             final vehicle = provider.getVehicleById(trip.vehicleId);
             final tollLogs = provider.getTollLogsForTrip(trip.id!);
-            final isTrackingThis = provider.trackingTripId == trip.id;
+            final isTrackingThis = provider.isTripTracked(trip.id);
+            final activePts = provider.trackPointsForActiveTrip(trip.id);
             final trackedLatLngs = isTrackingThis
-                ? provider.activeDisplayPolyline
+                ? provider.displayPolylineForTrip(trip.id)
                 : _savedRoadTrack;
             final trackedCount = isTrackingThis
-                ? provider.activeTrackPoints.length
+                ? activePts.length
                 : _savedRoadTrack.length;
             final devicePos = provider.currentDevicePosition;
             final safeDevicePos = (devicePos != null &&
                     provider.isPositionReasonableForTrip(devicePos, trip))
                 ? devicePos
                 : null;
-            final currentPos = isTrackingThis &&
-                    provider.activeTrackPoints.isNotEmpty
-                ? provider.activeTrackPoints.last.latLng
+            final currentPos = isTrackingThis && activePts.isNotEmpty
+                ? activePts.last.latLng
                 : (trackedLatLngs.isNotEmpty
                     ? trackedLatLngs.last
                     : (safeDevicePos ??
@@ -279,7 +279,7 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                               ),
                               child: Text(
                                 isTrackingThis
-                                    ? (provider.isSimulating
+                                    ? (provider.isTripSimulating(trip.id)
                                         ? '●  Đang mô phỏng GPS'
                                         : '●  GPS trực tuyến')
                                     : '●  ${trip.status.label}',
@@ -360,7 +360,8 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                                 ),
                               ] else ...[
                                 OutlinedButton.icon(
-                                  onPressed: provider.stopTracking,
+                                  onPressed: () =>
+                                      provider.stopTracking(trip.id),
                                   icon: const Icon(Icons.pause_rounded,
                                       size: 18),
                                   label: Text(
