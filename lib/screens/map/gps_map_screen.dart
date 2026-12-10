@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
@@ -21,6 +22,7 @@ class GpsMapScreen extends StatefulWidget {
 }
 
 class _GpsMapScreenState extends State<GpsMapScreen> {
+  final MapController _mapController = MapController();
   int? _selectedTripId;
   int? _hydratedTripId;
   List<LatLng> _savedRoadTrack = [];
@@ -52,6 +54,89 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
         setState(() => _savedRoadTrack = snapped);
       }
     });
+  }
+
+  void _showGpsNoticeDialog(
+    BuildContext context,
+    FleetProvider provider,
+    Trip trip,
+    String err,
+  ) {
+    if (!err.contains('máy ảo') && !err.contains('ngoài Việt Nam')) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+      return;
+    }
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('GPS đang ở vị trí máy ảo'),
+        content: Text(err),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Đóng'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              provider.startSimulatedTracking(trip);
+            },
+            child: const Text('Mô phỏng tại VN'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showServerConfigDialog(BuildContext context, FleetProvider provider) {
+    final ctrl = TextEditingController(text: provider.serverUrl);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Địa chỉ Server MySQL'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Nhập IP máy tính chạy Node.js (cùng Wi-Fi) hoặc link tunnel (4G):',
+              style: TextStyle(fontSize: 12.5, color: AppTheme.textMuted),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: ctrl,
+              decoration: const InputDecoration(
+                hintText: 'http://192.168.0.148:3000',
+                labelText: 'Server URL',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final ok = await provider.setServerUrl(ctrl.text);
+              if (!ctx.mounted) return;
+              Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    ok
+                        ? 'Đã kết nối MySQL (${provider.serverUrl})'
+                        : 'Không kết nối được tới ${ctrl.text.trim()}',
+                  ),
+                ),
+              );
+            },
+            child: const Text('Kiểm tra & Lưu'),
+          ),
+        ],
+      ),
+    );
   }
 
   Trip? _resolveTrip(FleetProvider provider) {
@@ -117,6 +202,12 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
             final passedStationIds =
                 tollLogs.map((e) => e.tollStationId).toSet();
             final latestLog = tollLogs.isNotEmpty ? tollLogs.first : null;
+            final otherRemoteVehicles = provider.remoteLiveVehicles
+                .where((rv) => !(isTrackingThis && rv.tripCode == trip.code))
+                .toList();
+            final otherRemoteTracks = Map<String, List<LatLng>>.from(
+              provider.remoteTracksByTrip,
+            )..removeWhere((code, _) => isTrackingThis && code == trip.code);
 
             return ListView(
               padding: const EdgeInsets.only(bottom: 24),
@@ -218,6 +309,7 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                         child: ClipRRect(
                           borderRadius: BorderRadius.circular(18),
                           child: OsmRouteMap(
+                            mapController: _mapController,
                             waypoints: trip.waypoints,
                             plannedPolyline: trip.plannedPolyline,
                             trackedPolyline: trackedLatLngs,
@@ -225,6 +317,8 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                             highlightedTollIds: passedStationIds,
                             currentPosition: currentPos,
                             activeVehiclePlate: vehicle?.plateNumber,
+                            remoteVehicles: otherRemoteVehicles,
+                            remoteTracks: otherRemoteTracks,
                             initialZoom: 11.0,
                             showZoomControls: true,
                           ),
@@ -245,9 +339,11 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                                     final err = await provider
                                         .startRealGpsTracking(trip);
                                     if (err != null && context.mounted) {
-                                      ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                        SnackBar(content: Text(err)),
+                                      _showGpsNoticeDialog(
+                                        context,
+                                        provider,
+                                        trip,
+                                        err,
                                       );
                                     }
                                   },
@@ -298,6 +394,141 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                             ],
                           ),
                         ),
+                      const SizedBox(height: 12),
+
+                      // Card Xe trực tuyến qua MySQL (xem vị trí điện thoại thật / máy khác)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(13),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(15),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Expanded(
+                                  child: Text(
+                                    'Đội xe trực tuyến (MySQL)',
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppTheme.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                                StatusBadge(
+                                  label: provider.isServerConnected
+                                      ? 'ONLINE (${provider.remoteLiveVehicles.length})'
+                                      : 'NGOẠI TUYẾN',
+                                  backgroundColor: provider.isServerConnected
+                                      ? AppTheme.softGreenBg
+                                      : AppTheme.neutralBg,
+                                  color: provider.isServerConnected
+                                      ? AppTheme.softGreenText
+                                      : AppTheme.neutralText,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Server: ${provider.serverUrl}',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      color: AppTheme.textMuted,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    visualDensity: VisualDensity.compact,
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 8),
+                                  ),
+                                  onPressed: () => _showServerConfigDialog(
+                                      context, provider),
+                                  icon: const Icon(Icons.settings_outlined,
+                                      size: 15),
+                                  label: const Text('Đổi IP'),
+                                ),
+                              ],
+                            ),
+                            if (provider.remoteLiveVehicles.isEmpty)
+                              const Text(
+                                'Chưa có xe khác phát GPS lên MySQL. Trên máy kia, chọn chuyến khác rồi bấm "GPS thật".',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: AppTheme.textMuted,
+                                ),
+                              )
+                            else
+                              ...provider.remoteLiveVehicles.map(
+                                (rv) => InkWell(
+                                  borderRadius: BorderRadius.circular(10),
+                                  onTap: () =>
+                                      _mapController.move(rv.position, 14.5),
+                                  child: Padding(
+                                    padding:
+                                        const EdgeInsets.symmetric(vertical: 6),
+                                    child: Row(
+                                      children: [
+                                        Container(
+                                          padding: const EdgeInsets.all(7),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFE0F2FE),
+                                            borderRadius:
+                                                BorderRadius.circular(9),
+                                          ),
+                                          child: const Icon(
+                                            Icons.local_shipping_rounded,
+                                            size: 16,
+                                            color: Color(0xFF0369A1),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                '${rv.vehiclePlate} · #${rv.tripCode}',
+                                                style: const TextStyle(
+                                                  fontSize: 12.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: AppTheme.textPrimary,
+                                                ),
+                                              ),
+                                              Text(
+                                                '${rv.driverName.isNotEmpty ? rv.driverName : 'Tài xế'} · ${rv.speedKmh.toStringAsFixed(0)} km/h · ${AppFormatters.km(rv.actualDistanceKm)}',
+                                                style: const TextStyle(
+                                                  fontSize: 11,
+                                                  color: AppTheme.textMuted,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const Icon(
+                                          Icons.my_location_rounded,
+                                          size: 16,
+                                          color: Color(0xFF0284C7),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
                       const SizedBox(height: 12),
 
                       // Card Phát hiện qua trạm BOT (giống Figma 05)

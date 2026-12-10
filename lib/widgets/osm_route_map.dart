@@ -6,6 +6,7 @@ import '../core/constants/app_constants.dart';
 import '../core/theme/app_theme.dart';
 import '../models/toll_station.dart';
 import '../models/waypoint.dart';
+import '../services/sync_service.dart';
 
 class OsmRouteMap extends StatefulWidget {
   final List<Waypoint> waypoints;
@@ -16,6 +17,8 @@ class OsmRouteMap extends StatefulWidget {
   final Set<int> highlightedTollIds;
   final LatLng? currentPosition;
   final String? activeVehiclePlate;
+  final List<RemoteLiveVehicle> remoteVehicles;
+  final Map<String, List<LatLng>> remoteTracks;
   final void Function(LatLng)? onMapTap;
   final MapController? mapController;
   final double initialZoom;
@@ -33,6 +36,8 @@ class OsmRouteMap extends StatefulWidget {
     this.highlightedTollIds = const {},
     this.currentPosition,
     this.activeVehiclePlate,
+    this.remoteVehicles = const [],
+    this.remoteTracks = const {},
     this.onMapTap,
     this.mapController,
     this.initialZoom = 11.0,
@@ -164,6 +169,15 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
                     color: const Color(0xFF285A3D),
                     strokeWidth: 5.2,
                   ),
+                ...widget.remoteTracks.values
+                    .where((pts) => pts.length >= 2)
+                    .map(
+                      (pts) => Polyline(
+                        points: pts,
+                        color: const Color(0xFF0284C7),
+                        strokeWidth: 4.5,
+                      ),
+                    ),
               ],
             ),
             MarkerLayer(
@@ -253,6 +267,57 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
                           ),
                         ),
                       ),
+                    ),
+                  );
+                }),
+
+                // Các xe đồng bộ trực tuyến từ MySQL (tài xế khác)
+                ...widget.remoteVehicles.map((rv) {
+                  return Marker(
+                    point: rv.position,
+                    width: 170,
+                    height: 36,
+                    alignment: Alignment.centerLeft,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0284C7),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 2.2),
+                            boxShadow: const [
+                              BoxShadow(color: Colors.black26, blurRadius: 5),
+                            ],
+                          ),
+                          child: const Icon(
+                            Icons.local_shipping_rounded,
+                            color: Colors.white,
+                            size: 14,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0369A1),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                                color: const Color(0xFFBAE6FD), width: 1),
+                          ),
+                          child: Text(
+                            '${rv.vehiclePlate} · ${rv.speedKmh.toStringAsFixed(0)} km/h',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   );
                 }),

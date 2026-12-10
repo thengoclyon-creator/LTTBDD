@@ -53,6 +53,16 @@ class RemoteLiveVehicle {
   }
 }
 
+class RemoteLiveSnapshot {
+  final List<RemoteLiveVehicle> vehicles;
+  final Map<String, List<LatLng>> tracksByTrip;
+
+  const RemoteLiveSnapshot({
+    required this.vehicles,
+    required this.tracksByTrip,
+  });
+}
+
 class SyncService {
   final http.Client _client;
   String baseUrl;
@@ -215,20 +225,62 @@ class SyncService {
     }
   }
 
-  Future<List<RemoteLiveVehicle>> fetchLivePositions() async {
-    if (_cleanBaseUrl.isEmpty) return [];
+  Future<RemoteLiveSnapshot> fetchLiveSnapshot() async {
+    if (_cleanBaseUrl.isEmpty) {
+      return const RemoteLiveSnapshot(vehicles: [], tracksByTrip: {});
+    }
     try {
       final res = await _client
           .get(_uri('/api/live-positions'))
           .timeout(const Duration(seconds: 5));
-      if (res.statusCode != 200) return [];
+      if (res.statusCode != 200) {
+        return const RemoteLiveSnapshot(vehicles: [], tracksByTrip: {});
+      }
       final data = jsonDecode(res.body) as Map<String, dynamic>;
       final list = data['liveVehicles'] as List<dynamic>? ?? [];
-      return list
+      final vehicles = list
           .map((e) => RemoteLiveVehicle.fromJson(e as Map<String, dynamic>))
+          .where((v) =>
+              !(v.position.latitude - 37.4219983).abs().isNaN &&
+              !((v.position.latitude - 37.4219983).abs() < 0.2 &&
+                  (v.position.longitude + 122.084).abs() < 0.2))
           .toList();
+
+      final rawTracks =
+          data['tracksByTrip'] as Map<String, dynamic>? ?? const {};
+      final tracksByTrip = <String, List<LatLng>>{};
+      rawTracks.forEach((tripCode, value) {
+        if (value is List) {
+          final pts = <LatLng>[];
+          for (final item in value) {
+            if (item is Map<String, dynamic>) {
+              final lat = (item['latitude'] as num?)?.toDouble();
+              final lng = (item['longitude'] as num?)?.toDouble();
+              if (lat != null &&
+                  lng != null &&
+                  !((lat - 37.4219983).abs() < 0.2 &&
+                      (lng + 122.084).abs() < 0.2)) {
+                pts.add(LatLng(lat, lng));
+              }
+            }
+          }
+          if (pts.isNotEmpty) {
+            tracksByTrip[tripCode] = pts;
+          }
+        }
+      });
+
+      return RemoteLiveSnapshot(
+        vehicles: vehicles,
+        tracksByTrip: tracksByTrip,
+      );
     } catch (_) {
-      return [];
+      return const RemoteLiveSnapshot(vehicles: [], tracksByTrip: {});
     }
+  }
+
+  Future<List<RemoteLiveVehicle>> fetchLivePositions() async {
+    final snapshot = await fetchLiveSnapshot();
+    return snapshot.vehicles;
   }
 }

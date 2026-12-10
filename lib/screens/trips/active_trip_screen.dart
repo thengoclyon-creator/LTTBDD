@@ -48,6 +48,38 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
     }
   }
 
+  void _showGpsNoticeDialog(
+    BuildContext context,
+    FleetProvider provider,
+    Trip trip,
+    String err,
+  ) {
+    if (!err.contains('máy ảo') && !err.contains('ngoài Việt Nam')) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+      return;
+    }
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('GPS đang ở vị trí máy ảo'),
+        content: Text(err),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Đóng'),
+          ),
+          FilledButton(
+            onPressed: () {
+              Navigator.pop(ctx);
+              provider.startSimulatedTracking(trip);
+            },
+            child: const Text('Mô phỏng tại VN'),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Consumer<FleetProvider>(
@@ -203,6 +235,16 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
                             highlightedTollIds: passedStationIds,
                             currentPosition: currentPos,
                             activeVehiclePlate: vehicle?.plateNumber,
+                            remoteVehicles: provider.remoteLiveVehicles
+                                .where((rv) =>
+                                    !(isTrackingThisTrip &&
+                                        rv.tripCode == trip.code))
+                                .toList(),
+                            remoteTracks: Map<String, List<LatLng>>.from(
+                              provider.remoteTracksByTrip,
+                            )..removeWhere(
+                                (code, _) =>
+                                    isTrackingThisTrip && code == trip.code),
                             showZoomControls: true,
                           ),
                         ),
@@ -241,9 +283,11 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
                                         final err = await provider
                                             .startRealGpsTracking(trip);
                                         if (err != null && context.mounted) {
-                                          ScaffoldMessenger.of(context)
-                                              .showSnackBar(
-                                            SnackBar(content: Text(err)),
+                                          _showGpsNoticeDialog(
+                                            context,
+                                            provider,
+                                            trip,
+                                            err,
                                           );
                                         }
                                       },

@@ -52,6 +52,7 @@ class FleetProvider extends ChangeNotifier {
   List<Trip> _trips = [];
   List<TripTollLog> _tollLogs = [];
   List<RemoteLiveVehicle> _remoteLiveVehicles = [];
+  Map<String, List<LatLng>> _remoteTracksByTrip = {};
 
   bool _isLoading = false;
   bool _isServerConnected = false;
@@ -67,6 +68,7 @@ class FleetProvider extends ChangeNotifier {
   bool _isSnappingTrack = false;
   StreamSubscription<Position>? _gpsSub;
   Timer? _simulationTimer;
+  Timer? _remotePollTimer;
   int _simulationIndex = 0;
 
   List<Vehicle> get vehicles => _vehicles;
@@ -75,6 +77,7 @@ class FleetProvider extends ChangeNotifier {
   List<Trip> get trips => _trips;
   List<TripTollLog> get tollLogs => _tollLogs;
   List<RemoteLiveVehicle> get remoteLiveVehicles => _remoteLiveVehicles;
+  Map<String, List<LatLng>> get remoteTracksByTrip => _remoteTracksByTrip;
 
   bool get isLoading => _isLoading;
   bool get isServerConnected => _isServerConnected;
@@ -102,6 +105,7 @@ class FleetProvider extends ChangeNotifier {
     _isLoading = false;
     notifyListeners();
     unawaited(_hydrateAndSyncOnStartup());
+    startRemoteLivePolling();
   }
 
   Future<void> _hydrateAndSyncOnStartup() async {
@@ -156,6 +160,13 @@ class FleetProvider extends ChangeNotifier {
         15000;
   }
 
+  bool isWithinVietnamBounds(LatLng pos) {
+    return pos.latitude >= 8.0 &&
+        pos.latitude <= 23.8 &&
+        pos.longitude >= 102.0 &&
+        pos.longitude <= 110.0;
+  }
+
   double? minDistanceToTripKm(LatLng pos, Trip trip) {
     final refs = <LatLng>[
       ...trip.waypoints.map((w) => w.latLng),
@@ -172,11 +183,12 @@ class FleetProvider extends ChangeNotifier {
 
   bool isPositionReasonableForTrip(LatLng pos, Trip trip) {
     if (isEmulatorDefaultCoordinate(pos)) return false;
+    if (isWithinVietnamBounds(pos)) return true;
     final distKm = minDistanceToTripKm(pos, trip);
     if (distKm != null && distKm > AppConstants.maxDistanceFromRouteKm) {
       return false;
     }
-    return true;
+    return distKm != null;
   }
 
   Future<List<TripTrackPoint>> _sanitizeTrackPointsForTrip(
@@ -258,7 +270,9 @@ class FleetProvider extends ChangeNotifier {
           driverName: d?.fullName ?? '',
         );
       }
-      _remoteLiveVehicles = await syncService.fetchLivePositions();
+      final snapshot = await syncService.fetchLiveSnapshot();
+      _remoteLiveVehicles = snapshot.vehicles;
+      _remoteTracksByTrip = snapshot.tracksByTrip;
     }
     notifyListeners();
   }
@@ -283,12 +297,38 @@ class FleetProvider extends ChangeNotifier {
   }
 
   Future<void> refreshRemoteLivePositions() async {
-    final list = await syncService.fetchLivePositions();
-    if (list.isNotEmpty) {
-      _remoteLiveVehicles = list;
+    final snapshot = await syncService.fetchLiveSnapshot();
+    if (snapshot.vehicles.isNotEmpty || _remoteLiveVehicles.isNotEmpty) {
+      _remoteLiveVehicles = snapshot.vehicles;
+      _remoteTracksByTrip = snapshot.tracksByTrip;
       _isServerConnected = true;
       notifyListeners();
     }
+  }
+
+  void startRemoteLivePolling() {
+    _remotePollTimer?.cancel();
+    _remotePollTimer = Timer.periodic(const Duration(seconds: 3), (_) async {
+      if (_serverUrl.trim().isEmpty) return;
+      final ok = await syncService.checkHealth();
+      if (!ok) {
+        if (_isServerConnected) {
+          _isServerConnected = false;
+          notifyListeners();
+        }
+        return;
+      }
+      final snapshot = await syncService.fetchLiveSnapshot();
+      _isServerConnected = true;
+      _remoteLiveVehicles = snapshot.vehicles;
+      _remoteTracksByTrip = snapshot.tracksByTrip;
+      notifyListeners();
+    });
+  }
+
+  void stopRemoteLivePolling() {
+    _remotePollTimer?.cancel();
+    _remotePollTimer = null;
   }
 
   Future<void> reloadAll() async {
@@ -324,12 +364,13 @@ class FleetProvider extends ChangeNotifier {
   Future<LatLng?> refreshCurrentLocation() async {
     final result = await locationService.ensurePermissionAndGetCurrentPosition();
     if (result.isSuccess && result.position != null) {
-      if (isEmulatorDefaultCoordinate(result.position!)) {
+      final pos = result.position!;
+      if (isEmulatorDefaultCoordinate(pos) || !isWithinVietnamBounds(pos)) {
         _currentDevicePosition = null;
         _locationError =
-            'Máy ảo đang dùng GPS mặc định ở Mỹ (37.42, -122.08). Hãy mở "..." -> Location trên máy ảo và đặt về TP.HCM (10.7769, 106.7009).';
+            'Thiết bị/máy ảo đang trả về GPS ngoài Việt Nam (${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)}). Hãy mở "..." -> Location trên máy ảo và đặt về TP.HCM (10.7769, 106.7009).';
       } else {
-        _currentDevicePosition = result.position;
+        _currentDevicePosition = pos;
         _locationError = null;
       }
     } else {
@@ -522,12 +563,14 @@ class FleetProvider extends ChangeNotifier {
     final initialPos = check.position;
     if (initialPos != null) {
       if (isEmulatorDefaultCoordinate(initialPos)) {
-        return 'Máy ảo đang dùng GPS mặc định tại Mỹ (${initialPos.latitude.toStringAsFixed(4)}, ${initialPos.longitude.toStringAsFixed(4)}). Hãy mở "..." -> Location trên máy ảo và đặt về TP.HCM (10.7769, 106.7009) hoặc chọn "Mô phỏng chạy".';
+        return 'Máy ảo đang dùng GPS mặc định tại Mỹ (${initialPos.latitude.toStringAsFixed(4)}, ${initialPos.longitude.toStringAsFixed(4)}). Hãy mở "..." -> Location trên máy ảo và đặt về Việt Nam, hoặc chọn "Mô phỏng chạy".';
       }
-      final distFromRouteKm = minDistanceToTripKm(initialPos, trip);
-      if (distFromRouteKm != null &&
-          distFromRouteKm > AppConstants.maxDistanceFromRouteKm) {
-        return 'GPS hiện tại cách tuyến đường ${distFromRouteKm.round()} km (vượt ${AppConstants.maxDistanceFromRouteKm.round()} km). Hãy kiểm tra lại GPS hoặc chọn "Mô phỏng chạy".';
+      if (!isWithinVietnamBounds(initialPos)) {
+        final distFromRouteKm = minDistanceToTripKm(initialPos, trip);
+        if (distFromRouteKm == null ||
+            distFromRouteKm > AppConstants.maxDistanceFromRouteKm) {
+          return 'GPS hiện tại nằm ngoài Việt Nam (${initialPos.latitude.toStringAsFixed(4)}, ${initialPos.longitude.toStringAsFixed(4)}). Hãy đặt lại GPS máy ảo về Việt Nam hoặc chọn "Mô phỏng chạy".';
+        }
       }
     }
 
@@ -905,6 +948,7 @@ class FleetProvider extends ChangeNotifier {
   void dispose() {
     _gpsSub?.cancel();
     _simulationTimer?.cancel();
+    _remotePollTimer?.cancel();
     super.dispose();
   }
 }

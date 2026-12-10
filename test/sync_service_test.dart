@@ -102,6 +102,7 @@ void main() {
             ]
           }),
           200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
         );
       });
 
@@ -114,6 +115,64 @@ void main() {
       expect(list.first.vehiclePlate, '51A-902.34');
       expect(list.first.position.latitude, 10.7812);
       expect(list.first.speedKmh, 48);
+    });
+
+    test('fetchLiveSnapshot parse tracksByTrip và lọc tọa độ máy ảo Mỹ',
+        () async {
+      final client = MockClient((req) async {
+        expect(req.url.path, '/api/live-positions');
+        return http.Response(
+          jsonEncode({
+            'ok': true,
+            'liveVehicles': [
+              {
+                'vehicle_plate': '51C-845.12',
+                'trip_code': 'CH-1001',
+                'driver_name': 'Nguyễn Minh Tuấn',
+                'latitude': 10.7912,
+                'longitude': 106.7255,
+                'speed_kmh': 36,
+                'actual_distance_km': 5.4,
+                'actual_fuel_cost_vnd': 11000,
+                'total_toll_fee_vnd': 0,
+                'status': 'in_progress',
+                'updated_at': '2026-12-10T15:05:00.000Z',
+              },
+              {
+                'vehicle_plate': '51A-902.34',
+                'trip_code': 'CH-1003',
+                'driver_name': 'Emulator US',
+                'latitude': 37.4219983,
+                'longitude': -122.084,
+                'speed_kmh': 0,
+                'actual_distance_km': 0,
+                'actual_fuel_cost_vnd': 0,
+                'total_toll_fee_vnd': 0,
+                'status': 'in_progress',
+                'updated_at': '2026-12-10T15:05:00.000Z',
+              }
+            ],
+            'tracksByTrip': {
+              'CH-1001': [
+                {'latitude': 10.7769, 'longitude': 106.7009},
+                {'latitude': 37.4219983, 'longitude': -122.084},
+                {'latitude': 10.7912, 'longitude': 106.7255},
+              ]
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+
+      final service = SyncService(
+        client: client,
+        baseUrl: 'http://192.168.0.148:3000',
+      );
+      final snapshot = await service.fetchLiveSnapshot();
+      expect(snapshot.vehicles.length, 1);
+      expect(snapshot.vehicles.first.vehiclePlate, '51C-845.12');
+      expect(snapshot.tracksByTrip['CH-1001']?.length, 2);
     });
   });
 }
