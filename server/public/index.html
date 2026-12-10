@@ -205,13 +205,25 @@
             hasCenteredOnce = true;
           }
 
+          const statusLabel =
+            v.status === 'completed'
+              ? 'Hoàn thành'
+              : v.status === 'cancelled'
+                ? 'Đã hủy'
+                : 'Đang chạy';
+          const statusClass =
+            v.status === 'completed'
+              ? 'badge'
+              : v.status === 'cancelled'
+                ? 'badge badge-amber'
+                : 'badge badge-amber';
           const card = document.createElement('div');
           card.className = 'card';
           card.onclick = () => map.flyTo([v.latitude, v.longitude], 14);
           card.innerHTML = `
             <div class="card-row">
               <span class="plate">${v.vehicle_plate} · #${v.trip_code}</span>
-              <span class="badge">${v.status === 'completed' ? 'Hoàn thành' : 'Đang chạy'}</span>
+              <span class="${statusClass}">${statusLabel}</span>
             </div>
             <div class="meta">
               Tài xế: <b>${v.driver_name || '-'}</b> · ${Number(v.speed_kmh || 0).toFixed(0)} km/h<br/>

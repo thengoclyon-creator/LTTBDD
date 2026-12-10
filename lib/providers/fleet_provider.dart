@@ -360,6 +360,15 @@ class FleetProvider extends ChangeNotifier {
   Future<List<TripTrackPoint>> getTrackPointsForTrip(int tripId) =>
       _db.getTrackPoints(tripId);
 
+  Future<void> clearTripTracks(int tripId) async {
+    await _db.clearTrackPoints(tripId);
+    if (_trackingTripId == tripId) {
+      _activeTrackPoints = [];
+      _snappedTrackPolyline = [];
+    }
+    notifyListeners();
+  }
+
   // ==================== LOCATION ====================
   Future<LatLng?> refreshCurrentLocation() async {
     final result = await locationService.ensurePermissionAndGetCurrentPosition();
@@ -521,11 +530,17 @@ class FleetProvider extends ChangeNotifier {
     }
 
     await reloadAll();
-    unawaited(syncService.pushTrip(
+    final synced = await syncService.pushTrip(
       trip: updated,
       vehiclePlate: vehicle?.plateNumber ?? 'UNKNOWN',
       driverName: driver?.fullName ?? '',
-    ));
+    );
+    _isServerConnected = synced;
+    if (synced) {
+      await refreshRemoteLivePositions();
+    } else {
+      notifyListeners();
+    }
   }
 
   Future<void> cancelTrip(Trip trip) async {
@@ -533,7 +548,8 @@ class FleetProvider extends ChangeNotifier {
     if (_trackingTripId == trip.id) {
       await stopTracking();
     }
-    await _db.updateTrip(trip.copyWith(status: TripStatus.cancelled));
+    final updated = trip.copyWith(status: TripStatus.cancelled);
+    await _db.updateTrip(updated);
 
     final vehicle = getVehicleById(trip.vehicleId);
     if (vehicle != null && vehicle.status == VehicleStatus.onTrip) {
@@ -544,11 +560,17 @@ class FleetProvider extends ChangeNotifier {
       await _db.updateDriver(driver.copyWith(status: DriverStatus.available));
     }
     await reloadAll();
-    unawaited(syncService.pushTrip(
-      trip: trip.copyWith(status: TripStatus.cancelled),
+    final synced = await syncService.pushTrip(
+      trip: updated,
       vehiclePlate: vehicle?.plateNumber ?? 'UNKNOWN',
       driverName: driver?.fullName ?? '',
-    ));
+    );
+    _isServerConnected = synced;
+    if (synced) {
+      await refreshRemoteLivePositions();
+    } else {
+      notifyListeners();
+    }
   }
 
   // ==================== LIVE GPS TRACKING & SIMULATION ====================
@@ -642,11 +664,14 @@ class FleetProvider extends ChangeNotifier {
     if (trip.id == null) return;
     await stopTracking();
 
-    if (trip.status == TripStatus.scheduled) {
-      await startTrip(trip);
+    var current = _trips.firstWhere((t) => t.id == trip.id, orElse: () => trip);
+    if (current.status == TripStatus.scheduled) {
+      await startTrip(current);
+      current =
+          _trips.firstWhere((t) => t.id == trip.id, orElse: () => current);
     }
 
-    final hydrated = await ensureRealRoadPolyline(trip);
+    final hydrated = await ensureRealRoadPolyline(current);
     final routePoints = _buildDenseSimulationPath(
       hydrated.plannedPolyline.isNotEmpty
           ? hydrated.plannedPolyline
@@ -676,8 +701,9 @@ class FleetProvider extends ChangeNotifier {
     await _recordPointForTrip(hydrated.id!, routePoints.first, 45);
     _simulationIndex = 1;
 
+    final tickMs = routePoints.length > 140 ? 350 : 600;
     _simulationTimer =
-        Timer.periodic(const Duration(milliseconds: 700), (timer) async {
+        Timer.periodic(Duration(milliseconds: tickMs), (timer) async {
       if (_trackingTripId != hydrated.id ||
           _simulationIndex >= routePoints.length) {
         timer.cancel();
@@ -841,8 +867,14 @@ class FleetProvider extends ChangeNotifier {
     required TripTrackPoint point,
     required List<TripTollLog> newLogs,
   }) async {
+    final latestIdx = _trips.indexWhere((t) => t.id == trip.id);
+    final latestTrip = latestIdx != -1 ? _trips[latestIdx] : trip;
+    if (latestTrip.status == TripStatus.completed ||
+        latestTrip.status == TripStatus.cancelled) {
+      return;
+    }
     final ok = await syncService.pushTrackPoint(
-      trip: trip,
+      trip: latestTrip,
       vehiclePlate: vehiclePlate,
       driverName: driverName,
       point: point,

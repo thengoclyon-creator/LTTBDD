@@ -370,8 +370,8 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                               ],
                               const SizedBox(width: 8),
                               OutlinedButton.icon(
-                                onPressed: () {
-                                  Navigator.push(
+                                onPressed: () async {
+                                  await Navigator.push(
                                     context,
                                     MaterialPageRoute(
                                       builder: (_) => RouteOptimizerScreen(
@@ -379,6 +379,12 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                                       ),
                                     ),
                                   );
+                                  if (mounted) {
+                                    setState(() {
+                                      _hydratedTripId = null;
+                                      _savedRoadTrack = [];
+                                    });
+                                  }
                                 },
                                 icon:
                                     const Icon(Icons.alt_route_rounded, size: 17),
