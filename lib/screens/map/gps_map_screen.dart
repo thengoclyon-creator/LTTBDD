@@ -106,7 +106,7 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
             TextField(
               controller: ctrl,
               decoration: const InputDecoration(
-                hintText: 'http://192.168.0.148:3000',
+                hintText: 'http://192.168.1.174:3000',
                 labelText: 'Server URL',
               ),
             ),
@@ -189,15 +189,14 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                     provider.isPositionReasonableForTrip(devicePos, trip))
                 ? devicePos
                 : null;
-            final currentPos = isTrackingThis &&
-                    provider.activeTrackPoints.isNotEmpty
-                ? provider.activeTrackPoints.last.latLng
-                : (trackedLatLngs.isNotEmpty
-                    ? trackedLatLngs.last
-                    : (safeDevicePos ??
-                        (trip.waypoints.isNotEmpty
-                            ? trip.waypoints.first.latLng
-                            : null)));
+            final currentPos =
+                (isTrackingThis ? provider.activeDisplayHead : null) ??
+                    (trackedLatLngs.isNotEmpty
+                        ? trackedLatLngs.last
+                        : (safeDevicePos ??
+                            (trip.waypoints.isNotEmpty
+                                ? trip.waypoints.first.latLng
+                                : null)));
 
             final passedStationIds =
                 tollLogs.map((e) => e.tollStationId).toSet();
@@ -321,6 +320,7 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                             remoteTracks: otherRemoteTracks,
                             initialZoom: 11.0,
                             showZoomControls: true,
+                            followCurrentPosition: isTrackingThis,
                           ),
                         ),
                       ),

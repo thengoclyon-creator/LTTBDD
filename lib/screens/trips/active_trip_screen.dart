@@ -119,15 +119,14 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
                 provider.isPositionReasonableForTrip(devicePos, trip))
             ? devicePos
             : null;
-        final currentPos = isTrackingThisTrip &&
-                provider.activeTrackPoints.isNotEmpty
-            ? provider.activeTrackPoints.last.latLng
-            : (trackedLatLngs.isNotEmpty
-                ? trackedLatLngs.last
-                : (safeDevicePos ??
-                    (trip.waypoints.isNotEmpty
-                        ? trip.waypoints.first.latLng
-                        : null)));
+        final currentPos =
+            (isTrackingThisTrip ? provider.activeDisplayHead : null) ??
+                (trackedLatLngs.isNotEmpty
+                    ? trackedLatLngs.last
+                    : (safeDevicePos ??
+                        (trip.waypoints.isNotEmpty
+                            ? trip.waypoints.first.latLng
+                            : null)));
 
         final distKm = trip.actualDistanceKm > 0
             ? trip.actualDistanceKm
@@ -246,6 +245,7 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
                                 (code, _) =>
                                     isTrackingThisTrip && code == trip.code),
                             showZoomControls: true,
+                            followCurrentPosition: isTrackingThisTrip,
                           ),
                         ),
                       ),

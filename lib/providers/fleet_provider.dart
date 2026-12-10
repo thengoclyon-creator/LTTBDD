@@ -65,6 +65,7 @@ class FleetProvider extends ChangeNotifier {
   bool _isSimulating = false;
   List<TripTrackPoint> _activeTrackPoints = [];
   List<LatLng> _snappedTrackPolyline = [];
+  int _snappedSourceCount = 0;
   bool _isSnappingTrack = false;
   StreamSubscription<Position>? _gpsSub;
   Timer? _simulationTimer;
@@ -89,9 +90,26 @@ class FleetProvider extends ChangeNotifier {
   bool get isTracking => _trackingTripId != null;
   bool get isSimulating => _isSimulating;
   List<TripTrackPoint> get activeTrackPoints => _activeTrackPoints;
-  List<LatLng> get activeDisplayPolyline => _snappedTrackPolyline.length >= 2
-      ? _snappedTrackPolyline
-      : _activeTrackPoints.map((e) => e.latLng).toList();
+  List<LatLng> get activeDisplayPolyline {
+    if (_snappedTrackPolyline.length >= 2) {
+      if (!_isSimulating && _activeTrackPoints.length > _snappedSourceCount) {
+        return [
+          ..._snappedTrackPolyline,
+          ..._activeTrackPoints.skip(_snappedSourceCount).map((e) => e.latLng),
+        ];
+      }
+      return _snappedTrackPolyline;
+    }
+    return _activeTrackPoints.map((e) => e.latLng).toList();
+  }
+
+  /// Tọa độ đầu xe luôn khớp với điểm cuối của vết xanh đang vẽ trên bản đồ.
+  LatLng? get activeDisplayHead {
+    final display = activeDisplayPolyline;
+    if (display.isNotEmpty) return display.last;
+    if (_activeTrackPoints.isNotEmpty) return _activeTrackPoints.last.latLng;
+    return null;
+  }
 
   Future<void> initialize() async {
     _isLoading = true;
@@ -601,6 +619,7 @@ class FleetProvider extends ChangeNotifier {
     }
 
     _snappedTrackPolyline = [];
+    _snappedSourceCount = 0;
     unawaited(_refreshSnappedActiveTrack());
 
     if (initialPos != null) {
@@ -670,6 +689,7 @@ class FleetProvider extends ChangeNotifier {
     _isSimulating = true;
     _activeTrackPoints = [];
     _snappedTrackPolyline = [];
+    _snappedSourceCount = 0;
     _simulationIndex = 0;
 
     // Ghi nhận điểm đầu tiên ngay lập tức
@@ -700,6 +720,7 @@ class FleetProvider extends ChangeNotifier {
     _isSimulating = false;
     _trackingTripId = null;
     _snappedTrackPolyline = [];
+    _snappedSourceCount = 0;
     notifyListeners();
   }
 
@@ -864,10 +885,15 @@ class FleetProvider extends ChangeNotifier {
     if (_isSnappingTrack || _activeTrackPoints.length < 2) return;
     _isSnappingTrack = true;
     try {
-      final raw = _activeTrackPoints.map((e) => e.latLng).toList();
+      final sourceCount = _activeTrackPoints.length;
+      final raw = _activeTrackPoints
+          .take(sourceCount)
+          .map((e) => e.latLng)
+          .toList();
       final snapped = await routingService.snapTrackToRoad(raw);
       if (snapped.length >= 2 && _trackingTripId != null) {
         _snappedTrackPolyline = snapped;
+        _snappedSourceCount = sourceCount;
         notifyListeners();
       }
     } finally {
