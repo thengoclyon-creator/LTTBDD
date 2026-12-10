@@ -1,0 +1,79 @@
+import 'package:geolocator/geolocator.dart';
+import 'package:latlong2/latlong.dart';
+
+class LocationResult {
+  final LatLng? position;
+  final String? errorMessage;
+
+  const LocationResult({this.position, this.errorMessage});
+  bool get isSuccess => position != null;
+}
+
+class LocationService {
+  static const Distance _distance = Distance();
+
+  Future<LocationResult> ensurePermissionAndGetCurrentPosition() async {
+    final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    if (!serviceEnabled) {
+      return const LocationResult(
+        errorMessage: 'Dịch vụ định vị GPS trên điện thoại đang tắt.',
+      );
+    }
+
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+      if (permission == LocationPermission.denied) {
+        return const LocationResult(
+          errorMessage: 'Quyền truy cập vị trí bị từ chối.',
+        );
+      }
+    }
+
+    if (permission == LocationPermission.deniedForever) {
+      return const LocationResult(
+        errorMessage:
+            'Quyền vị trí bị từ chối vĩnh viễn. Vui lòng bật trong Cài đặt ứng dụng.',
+      );
+    }
+
+    try {
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 10),
+        ),
+      );
+      return LocationResult(position: LatLng(pos.latitude, pos.longitude));
+    } catch (e) {
+      return LocationResult(
+        errorMessage: 'Không thể lấy tọa độ GPS hiện tại: $e',
+      );
+    }
+  }
+
+  Stream<Position> getPositionStream({int distanceFilterMeters = 15}) {
+    final settings = LocationSettings(
+      accuracy: LocationAccuracy.high,
+      distanceFilter: distanceFilterMeters,
+    );
+    return Geolocator.getPositionStream(locationSettings: settings);
+  }
+
+  double distanceMeters(LatLng a, LatLng b) {
+    return _distance.as(LengthUnit.Meter, a, b);
+  }
+
+  double distanceKm(LatLng a, LatLng b) {
+    return _distance.as(LengthUnit.Kilometer, a, b);
+  }
+
+  double calculatePolylineDistanceKm(List<LatLng> points) {
+    if (points.length < 2) return 0;
+    double totalMeters = 0;
+    for (var i = 0; i < points.length - 1; i++) {
+      totalMeters += distanceMeters(points[i], points[i + 1]);
+    }
+    return totalMeters / 1000.0;
+  }
+}
