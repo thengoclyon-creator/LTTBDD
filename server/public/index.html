@@ -133,7 +133,10 @@
         document.getElementById('serverUrls').innerHTML =
           `<b>Địa chỉ cho điện thoại cùng Wi-Fi:</b><br/>${lan || 'http://localhost:' + data.port}`;
 
-        const vehicles = data.liveVehicles || [];
+        const isEmulatorUs = (v) =>
+          Math.abs(Number(v.latitude) - 37.4219983) < 0.2 &&
+          Math.abs(Number(v.longitude) + 122.084) < 0.2;
+        const vehicles = (data.liveVehicles || []).filter((v) => !isEmulatorUs(v));
         document.getElementById('activeCount').textContent =
           String(vehicles.length).padStart(2, '0') + ' xe';
         document.getElementById('lastUpdate').textContent =

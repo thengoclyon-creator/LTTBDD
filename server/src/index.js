@@ -13,6 +13,22 @@ app.use(cors());
 app.use(express.json({ limit: '5mb' }));
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
+function haversineKm(lat1, lng1, lat2, lng2) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function isEmulatorDefaultGps(lat, lng) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return true;
+  return haversineKm(lat, lng, 37.4219983, -122.084) <= 15;
+}
+
 function toMysqlDateTime(isoString) {
   const dt = isoString ? new Date(isoString) : new Date();
   if (Number.isNaN(dt.getTime())) return new Date().toISOString().slice(0, 19).replace('T', ' ');
@@ -75,6 +91,15 @@ app.post('/api/tracking/point', async (req, res) => {
       return res.status(400).json({
         ok: false,
         error: 'Thiếu tripCode, vehiclePlate, latitude hoặc longitude',
+      });
+    }
+
+    const latNum = Number(latitude);
+    const lngNum = Number(longitude);
+    if (isEmulatorDefaultGps(latNum, lngNum)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Từ chối lưu tọa độ mặc định của máy ảo ở Mỹ (37.42, -122.08). Hãy đặt lại Location máy ảo về Việt Nam.',
       });
     }
 
@@ -378,9 +403,20 @@ app.get('/api/trips/:code/tracks', async (req, res) => {
   }
 });
 
+async function cleanInvalidEmulatorCoordinates() {
+  const pool = getPool();
+  await pool.query(
+    `DELETE FROM trip_tracks WHERE ABS(latitude - 37.4219983) < 0.2 AND ABS(longitude + 122.084) < 0.2`
+  );
+  await pool.query(
+    `DELETE FROM vehicle_live_locations WHERE ABS(latitude - 37.4219983) < 0.2 AND ABS(longitude + 122.084) < 0.2`
+  );
+}
+
 async function bootstrap() {
   try {
     await ensureSchema();
+    await cleanInvalidEmulatorCoordinates();
     app.listen(PORT, '0.0.0.0', () => {
       const ips = getLanIps();
       console.log(`==================================================`);
