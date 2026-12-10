@@ -141,13 +141,13 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
 
   Trip? _resolveTrip(FleetProvider provider) {
     if (provider.trips.isEmpty) return null;
+    if (_selectedTripId != null) {
+      final idx = provider.trips.indexWhere((t) => t.id == _selectedTripId);
+      if (idx != -1) return provider.trips[idx];
+    }
     if (provider.trackingTripId != null) {
       final idx =
           provider.trips.indexWhere((t) => t.id == provider.trackingTripId);
-      if (idx != -1) return provider.trips[idx];
-    }
-    if (_selectedTripId != null) {
-      final idx = provider.trips.indexWhere((t) => t.id == _selectedTripId);
       if (idx != -1) return provider.trips[idx];
     }
     final activeIdx =
@@ -177,26 +177,24 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
 
             final vehicle = provider.getVehicleById(trip.vehicleId);
             final tollLogs = provider.getTollLogsForTrip(trip.id!);
-            final isTrackingThis = provider.trackingTripId == trip.id;
+            final isTrackingThis = provider.isTripTracked(trip.id);
+            final activePts = provider.trackPointsForActiveTrip(trip.id);
             final trackedLatLngs = isTrackingThis
-                ? provider.activeDisplayPolyline
+                ? provider.displayPolylineForTrip(trip.id)
                 : _savedRoadTrack;
-            final trackedCount = isTrackingThis
-                ? provider.activeTrackPoints.length
-                : _savedRoadTrack.length;
+            final trackedCount =
+                isTrackingThis ? activePts.length : _savedRoadTrack.length;
             final devicePos = provider.currentDevicePosition;
             final safeDevicePos = (devicePos != null &&
                     provider.isPositionReasonableForTrip(devicePos, trip))
                 ? devicePos
                 : null;
-            final currentPos =
-                (isTrackingThis ? provider.activeDisplayHead : null) ??
-                    (trackedLatLngs.isNotEmpty
-                        ? trackedLatLngs.last
-                        : (safeDevicePos ??
-                            (trip.waypoints.isNotEmpty
-                                ? trip.waypoints.first.latLng
-                                : null)));
+            final currentPos = trackedLatLngs.isNotEmpty
+                ? trackedLatLngs.last
+                : (safeDevicePos ??
+                    (trip.waypoints.isNotEmpty
+                        ? trip.waypoints.first.latLng
+                        : null));
 
             final passedStationIds =
                 tollLogs.map((e) => e.tollStationId).toSet();
@@ -278,7 +276,7 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                               ),
                               child: Text(
                                 isTrackingThis
-                                    ? (provider.isSimulating
+                                    ? (provider.isTripSimulating(trip.id)
                                         ? '●  Đang mô phỏng GPS'
                                         : '●  GPS trực tuyến')
                                     : '●  ${trip.status.label}',
@@ -360,9 +358,10 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                                 ),
                               ] else ...[
                                 OutlinedButton.icon(
-                                  onPressed: provider.stopTracking,
-                                  icon: const Icon(Icons.pause_rounded,
-                                      size: 18),
+                                  onPressed: () =>
+                                      provider.stopTracking(trip.id),
+                                  icon:
+                                      const Icon(Icons.pause_rounded, size: 18),
                                   label: Text(
                                     'Dừng ($trackedCount điểm)',
                                   ),
@@ -370,8 +369,8 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                               ],
                               const SizedBox(width: 8),
                               OutlinedButton.icon(
-                                onPressed: () {
-                                  Navigator.push(
+                                onPressed: () async {
+                                  await Navigator.push(
                                     context,
                                     MaterialPageRoute(
                                       builder: (_) => RouteOptimizerScreen(
@@ -379,9 +378,15 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                                       ),
                                     ),
                                   );
+                                  if (mounted) {
+                                    setState(() {
+                                      _hydratedTripId = null;
+                                      _savedRoadTrack = [];
+                                    });
+                                  }
                                 },
-                                icon:
-                                    const Icon(Icons.alt_route_rounded, size: 17),
+                                icon: const Icon(Icons.alt_route_rounded,
+                                    size: 17),
                                 label: const Text('Tối ưu'),
                               ),
                               const SizedBox(width: 8),
@@ -499,7 +504,7 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                                                 CrossAxisAlignment.start,
                                             children: [
                                               Text(
-                                                '${rv.vehiclePlate} · #${rv.tripCode}',
+                                                '${rv.vehiclePlate} · #${rv.tripCode} (${rv.status == 'in_progress' ? 'Đang chạy' : (rv.status == 'completed' ? 'Hoàn thành' : 'Tạm dừng')})',
                                                 style: const TextStyle(
                                                   fontSize: 12.5,
                                                   fontWeight: FontWeight.w700,

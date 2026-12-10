@@ -107,26 +107,24 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
         final driver = provider.getDriverById(trip.driverId);
         final tollLogs = provider.getTollLogsForTrip(trip.id!);
 
-        final isTrackingThisTrip = provider.trackingTripId == trip.id;
+        final isTrackingThisTrip = provider.isTripTracked(trip.id);
+        final activePts = provider.trackPointsForActiveTrip(trip.id);
         final trackedLatLngs = isTrackingThisTrip
-            ? provider.activeDisplayPolyline
+            ? provider.displayPolylineForTrip(trip.id)
             : _savedRoadTrack;
-        final trackedCount = isTrackingThisTrip
-            ? provider.activeTrackPoints.length
-            : _savedRoadTrack.length;
+        final trackedCount =
+            isTrackingThisTrip ? activePts.length : _savedRoadTrack.length;
         final devicePos = provider.currentDevicePosition;
         final safeDevicePos = (devicePos != null &&
                 provider.isPositionReasonableForTrip(devicePos, trip))
             ? devicePos
             : null;
-        final currentPos =
-            (isTrackingThisTrip ? provider.activeDisplayHead : null) ??
-                (trackedLatLngs.isNotEmpty
-                    ? trackedLatLngs.last
-                    : (safeDevicePos ??
-                        (trip.waypoints.isNotEmpty
-                            ? trip.waypoints.first.latLng
-                            : null)));
+        final currentPos = trackedLatLngs.isNotEmpty
+            ? trackedLatLngs.last
+            : (safeDevicePos ??
+                (trip.waypoints.isNotEmpty
+                    ? trip.waypoints.first.latLng
+                    : null));
 
         final distKm = trip.actualDistanceKm > 0
             ? trip.actualDistanceKm
@@ -235,15 +233,13 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
                             currentPosition: currentPos,
                             activeVehiclePlate: vehicle?.plateNumber,
                             remoteVehicles: provider.remoteLiveVehicles
-                                .where((rv) =>
-                                    !(isTrackingThisTrip &&
-                                        rv.tripCode == trip.code))
+                                .where((rv) => !(isTrackingThisTrip &&
+                                    rv.tripCode == trip.code))
                                 .toList(),
                             remoteTracks: Map<String, List<LatLng>>.from(
                               provider.remoteTracksByTrip,
-                            )..removeWhere(
-                                (code, _) =>
-                                    isTrackingThisTrip && code == trip.code),
+                            )..removeWhere((code, _) =>
+                                isTrackingThisTrip && code == trip.code),
                             showZoomControls: true,
                             followCurrentPosition: isTrackingThisTrip,
                           ),
@@ -314,7 +310,7 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
                                         foregroundColor: AppTheme.amberText,
                                       ),
                                       onPressed: () async {
-                                        await provider.stopTracking();
+                                        await provider.stopTracking(trip.id);
                                         await _loadTracks();
                                       },
                                       icon: const Icon(Icons.pause_rounded,
@@ -400,7 +396,8 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
                                               title: Text(
                                                 'Ghi nhận qua trạm thủ công',
                                                 style: TextStyle(
-                                                    fontWeight: FontWeight.w800),
+                                                    fontWeight:
+                                                        FontWeight.w800),
                                               ),
                                             ),
                                             ...provider.tollStations.map(
@@ -509,7 +506,8 @@ class _ActiveTripScreenState extends State<ActiveTripScreen> {
                             ),
                             _InfoRow(
                               label: 'Chi phí xăng/dầu',
-                              value: AppFormatters.vnd(fuelBreakdown.fuelCostVnd),
+                              value:
+                                  AppFormatters.vnd(fuelBreakdown.fuelCostVnd),
                             ),
                             _InfoRow(
                               label: 'Lộ phí BOT',

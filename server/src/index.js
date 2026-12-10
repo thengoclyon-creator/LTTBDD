@@ -106,19 +106,35 @@ app.post('/api/tracking/point', async (req, res) => {
     const pool = getPool();
     const mysqlTime = toMysqlDateTime(recordedAt);
 
+    // Không để gói GPS trễ ghi đè chuyến đã Hoàn thành / Đã hủy về lại in_progress
+    const [existingTrips] = await pool.query(
+      `SELECT status FROM trips WHERE code = ? LIMIT 1`,
+      [tripCode]
+    );
+    const currentDbStatus =
+      existingTrips.length > 0 ? existingTrips[0].status : null;
+    const effectiveStatus =
+      currentDbStatus === 'completed' || currentDbStatus === 'cancelled'
+        ? currentDbStatus
+        : status;
+    const effectiveSpeed =
+      effectiveStatus === 'completed' || effectiveStatus === 'cancelled'
+        ? 0
+        : Number(speedKmh);
+
     await pool.query(
       `INSERT INTO trip_tracks (trip_code, vehicle_plate, latitude, longitude, speed_kmh, recorded_at)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [tripCode, vehiclePlate, Number(latitude), Number(longitude), Number(speedKmh), mysqlTime]
+      [tripCode, vehiclePlate, latNum, lngNum, effectiveSpeed, mysqlTime]
     );
 
     await pool.query(
       `INSERT INTO vehicle_live_locations
-        (vehicle_plate, trip_code, driver_name, latitude, longitude, speed_kmh,
+        (trip_code, vehicle_plate, driver_name, latitude, longitude, speed_kmh,
          actual_distance_km, actual_fuel_cost_vnd, total_toll_fee_vnd, status, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
-        trip_code = VALUES(trip_code),
+        vehicle_plate = VALUES(vehicle_plate),
         driver_name = VALUES(driver_name),
         latitude = VALUES(latitude),
         longitude = VALUES(longitude),
@@ -129,16 +145,16 @@ app.post('/api/tracking/point', async (req, res) => {
         status = VALUES(status),
         updated_at = VALUES(updated_at)`,
       [
-        vehiclePlate,
         tripCode,
+        vehiclePlate,
         driverName,
-        Number(latitude),
-        Number(longitude),
-        Number(speedKmh),
+        latNum,
+        lngNum,
+        effectiveSpeed,
         Number(actualDistanceKm),
         Number(actualFuelCostVnd),
         Number(totalTollFeeVnd),
-        status,
+        effectiveStatus,
         mysqlTime,
       ]
     );
@@ -161,7 +177,7 @@ app.post('/api/tracking/point', async (req, res) => {
           vehiclePlate,
           driverName,
           mysqlTime,
-          status,
+          effectiveStatus,
           waypointsJson,
           plannedPolylineJson || null,
           Number(actualDistanceKm),
@@ -178,7 +194,7 @@ app.post('/api/tracking/point', async (req, res) => {
           Number(actualDistanceKm),
           Number(actualFuelCostVnd),
           Number(totalTollFeeVnd),
-          status,
+          effectiveStatus,
           tripCode,
         ]
       );
@@ -310,11 +326,84 @@ app.post('/api/trips/sync', async (req, res) => {
 
     if (status === 'completed' || status === 'cancelled') {
       await pool.query(
-        `UPDATE vehicle_live_locations SET status = ? WHERE trip_code = ?`,
-        [status, code]
+        `UPDATE vehicle_live_locations
+         SET status = ?, speed_kmh = 0,
+             actual_distance_km = ?, actual_fuel_cost_vnd = ?, total_toll_fee_vnd = ?,
+             updated_at = NOW()
+         WHERE trip_code = ?`,
+        [
+          status,
+          Number(actualDistanceKm),
+          Number(actualFuelCostVnd),
+          Number(totalTollFeeVnd),
+          code,
+        ]
       );
     }
 
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// Dừng theo dõi / tạm ngưng chuyến trên màn hình giám sát
+app.post('/api/tracking/stop', async (req, res) => {
+  try {
+    const { tripCode, vehiclePlate } = req.body || {};
+    if (!tripCode && !vehiclePlate) {
+      return res.status(400).json({ ok: false, error: 'Thiếu tripCode hoặc vehiclePlate' });
+    }
+    const pool = getPool();
+    if (tripCode) {
+      await pool.query(
+        `UPDATE vehicle_live_locations
+         SET status = CASE WHEN status IN ('completed', 'cancelled') THEN status ELSE 'paused' END,
+             speed_kmh = 0,
+             updated_at = NOW()
+         WHERE trip_code = ?`,
+        [tripCode]
+      );
+    } else {
+      await pool.query(
+        `UPDATE vehicle_live_locations
+         SET status = CASE WHEN status IN ('completed', 'cancelled') THEN status ELSE 'paused' END,
+             speed_kmh = 0,
+             updated_at = NOW()
+         WHERE vehicle_plate = ?`,
+        [vehiclePlate]
+      );
+    }
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// Xóa chuyến khỏi MySQL khi người dùng xóa trên app
+app.delete('/api/trips/:code', async (req, res) => {
+  try {
+    const code = req.params.code;
+    const pool = getPool();
+    await pool.query(`DELETE FROM vehicle_live_locations WHERE trip_code = ?`, [code]);
+    await pool.query(`DELETE FROM trip_tracks WHERE trip_code = ?`, [code]);
+    await pool.query(`DELETE FROM trip_toll_logs WHERE trip_code = ?`, [code]);
+    await pool.query(`DELETE FROM trips WHERE code = ?`, [code]);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// Dọn các xe đã hoàn thành/hủy/tạm dừng trên bảng realtime
+app.post('/api/live-positions/clear-stale', async (_req, res) => {
+  try {
+    const pool = getPool();
+    await pool.query(
+      `DELETE FROM vehicle_live_locations
+       WHERE status IN ('completed', 'cancelled', 'paused')
+          OR TIMESTAMPDIFF(SECOND, updated_at, NOW()) > 120`
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
@@ -350,7 +439,26 @@ app.get('/api/live-positions', async (_req, res) => {
   try {
     const pool = getPool();
     const [liveVehicles] = await pool.query(
-      `SELECT * FROM vehicle_live_locations ORDER BY updated_at DESC`
+      `SELECT lv.vehicle_plate, lv.trip_code, lv.driver_name, lv.latitude, lv.longitude,
+              CASE
+                WHEN COALESCE(t.status, lv.status) IN ('completed', 'cancelled', 'paused')
+                  OR lv.status = 'paused'
+                  OR TIMESTAMPDIFF(SECOND, lv.updated_at, NOW()) > 120
+                THEN 0
+                ELSE lv.speed_kmh
+              END AS speed_kmh,
+              GREATEST(lv.actual_distance_km, COALESCE(t.actual_distance_km, 0)) AS actual_distance_km,
+              GREATEST(lv.actual_fuel_cost_vnd, COALESCE(t.actual_fuel_cost_vnd, 0)) AS actual_fuel_cost_vnd,
+              GREATEST(lv.total_toll_fee_vnd, COALESCE(t.total_toll_fee_vnd, 0)) AS total_toll_fee_vnd,
+              CASE
+                WHEN COALESCE(t.status, lv.status) IN ('completed', 'cancelled') THEN COALESCE(t.status, lv.status)
+                WHEN lv.status = 'paused' OR TIMESTAMPDIFF(SECOND, lv.updated_at, NOW()) > 120 THEN 'paused'
+                ELSE COALESCE(t.status, lv.status)
+              END AS status,
+              lv.updated_at
+       FROM vehicle_live_locations lv
+       LEFT JOIN trips t ON t.code = lv.trip_code
+       ORDER BY lv.updated_at DESC`
     );
     const [trips] = await pool.query(
       `SELECT code, title, vehicle_plate, driver_name, status, planned_polyline_json,

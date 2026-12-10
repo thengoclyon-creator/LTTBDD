@@ -159,7 +159,10 @@
       Đang lấy địa chỉ mạng LAN...
     </div>
 
-    <div class="section-title">Xe đang hoạt động</div>
+    <div class="section-title" style="display:flex;justify-content:space-between;align-items:center;">
+      <span>Xe đang hoạt động</span>
+      <button onclick="clearStale()" style="border:none;background:#e8f3e9;color:#173b2c;font-size:11px;font-weight:700;padding:4px 8px;border-radius:7px;cursor:pointer;">Dọn xe cũ</button>
+    </div>
     <div id="vehicleList" style="display:flex;flex-direction:column;gap:8px;"></div>
 
     <div class="section-head">
@@ -462,6 +465,13 @@
       } catch (e) {
         document.getElementById('statusPill').textContent = '● Mất kết nối API';
       }
+    }
+
+    async function clearStale() {
+      try {
+        await fetch('/api/live-positions/clear-stale', { method: 'POST' });
+        refresh();
+      } catch (_) {}
     }
 
     refresh();

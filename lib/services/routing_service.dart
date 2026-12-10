@@ -81,7 +81,7 @@ class RoutingService {
       try {
         final response = await _client
             .get(uri, headers: {'User-Agent': AppConstants.userAgentPackageName})
-            .timeout(const Duration(seconds: 9));
+            .timeout(const Duration(seconds: 5));
 
         if (response.statusCode == 200) {
           final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -113,7 +113,7 @@ class RoutingService {
       }
     }
 
-    return _offlineFallbackRoute(waypoints);
+    return offlineFallbackRoute(waypoints);
   }
 
   /// Khớp chuỗi tọa độ vết GPS thực tế vào mặt đường thật trên OpenStreetMap
@@ -346,7 +346,7 @@ class RoutingService {
       try {
         final response = await _client
             .get(uri, headers: {'User-Agent': AppConstants.userAgentPackageName})
-            .timeout(const Duration(seconds: 9));
+            .timeout(const Duration(seconds: 5));
         if (response.statusCode != 200) continue;
 
         final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -430,7 +430,7 @@ class RoutingService {
     return matched.map((e) => e.station).toList();
   }
 
-  RouteCalculationResult _offlineFallbackRoute(List<Waypoint> waypoints) {
+  RouteCalculationResult offlineFallbackRoute(List<Waypoint> waypoints) {
     final points = waypoints.map((w) => w.latLng).toList();
     final roadDistanceKm = _totalAirDistanceKm(waypoints) * 1.25;
     final durationMin = (roadDistanceKm / 42.0) * 60.0;

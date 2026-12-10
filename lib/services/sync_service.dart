@@ -225,6 +225,40 @@ class SyncService {
     }
   }
 
+  Future<bool> stopTripTracking({
+    required String tripCode,
+    required String vehiclePlate,
+  }) async {
+    if (_cleanBaseUrl.isEmpty) return false;
+    try {
+      final res = await _client
+          .post(
+            _uri('/api/tracking/stop'),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'tripCode': tripCode,
+              'vehiclePlate': vehiclePlate,
+            }),
+          )
+          .timeout(const Duration(seconds: 4));
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> deleteTripByCode(String tripCode) async {
+    if (_cleanBaseUrl.isEmpty) return false;
+    try {
+      final res = await _client
+          .delete(_uri('/api/trips/${Uri.encodeComponent(tripCode)}'))
+          .timeout(const Duration(seconds: 4));
+      return res.statusCode == 200;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<RemoteLiveSnapshot> fetchLiveSnapshot() async {
     if (_cleanBaseUrl.isEmpty) {
       return const RemoteLiveSnapshot(vehicles: [], tracksByTrip: {});

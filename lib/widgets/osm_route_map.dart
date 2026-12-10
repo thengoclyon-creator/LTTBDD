@@ -260,23 +260,36 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
                 if (widget.plannedPolyline.length >= 2)
                   Polyline(
                     points: widget.plannedPolyline,
-                    color: AppTheme.forestDark,
-                    strokeWidth: 4.8,
+                    color: AppTheme.forestDark.withValues(alpha: 0.38),
+                    strokeWidth: 4.4,
                   ),
-                if (widget.trackedPolyline.length >= 2)
+                if (widget.trackedPolyline.length >= 2) ...[
                   Polyline(
                     points: widget.trackedPolyline,
-                    color: const Color(0xFF285A3D),
-                    strokeWidth: 5.2,
+                    color: Colors.white,
+                    strokeWidth: 8.6,
                   ),
+                  Polyline(
+                    points: widget.trackedPolyline,
+                    color: const Color(0xFF16A34A),
+                    strokeWidth: 5.4,
+                  ),
+                ],
                 ...widget.remoteTracks.values
                     .where((pts) => pts.length >= 2)
-                    .map(
-                      (pts) => Polyline(
-                        points: pts,
-                        color: const Color(0xFF0284C7),
-                        strokeWidth: 4.5,
-                      ),
+                    .expand(
+                      (pts) => [
+                        Polyline(
+                          points: pts,
+                          color: Colors.white,
+                          strokeWidth: 7.6,
+                        ),
+                        Polyline(
+                          points: pts,
+                          color: const Color(0xFF0EA5E9),
+                          strokeWidth: 4.8,
+                        ),
+                      ],
                     ),
               ],
             ),
