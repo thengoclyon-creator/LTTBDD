@@ -451,6 +451,35 @@ class _GpsMapScreenState extends State<GpsMapScreen> {
                                     overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
+                                if (provider.remoteLiveVehicles.isNotEmpty)
+                                  TextButton.icon(
+                                    style: TextButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8),
+                                    ),
+                                    onPressed: () {
+                                      final pts = <LatLng>[
+                                        if (currentPos != null) currentPos,
+                                        ...provider.remoteLiveVehicles
+                                            .map((rv) => rv.position),
+                                      ];
+                                      if (pts.length >= 2) {
+                                        _mapController.fitCamera(
+                                          CameraFit.coordinates(
+                                            coordinates: pts,
+                                            padding: const EdgeInsets.all(42),
+                                            maxZoom: 14.0,
+                                          ),
+                                        );
+                                      } else if (pts.length == 1) {
+                                        _mapController.move(pts.first, 13.5);
+                                      }
+                                    },
+                                    icon: const Icon(Icons.fit_screen_rounded,
+                                        size: 15),
+                                    label: const Text('Hiện hết'),
+                                  ),
                                 TextButton.icon(
                                   style: TextButton.styleFrom(
                                     visualDensity: VisualDensity.compact,

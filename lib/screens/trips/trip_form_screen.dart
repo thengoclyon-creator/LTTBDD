@@ -146,6 +146,49 @@ class _TripFormScreenState extends State<TripFormScreen> {
               ),
             ),
           ),
+          ListTile(
+            leading: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE0F2FE),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(
+                Icons.my_location_rounded,
+                size: 18,
+                color: Color(0xFF0284C7),
+              ),
+            ),
+            title: const Text(
+              'Vị trí GPS hiện tại của tôi',
+              style: TextStyle(fontWeight: FontWeight.w700),
+            ),
+            subtitle: const Text('Lấy tọa độ thực tế từ điện thoại'),
+            onTap: () async {
+              final provider = context.read<FleetProvider>();
+              final pos = await provider.refreshCurrentLocation();
+              if (!ctx.mounted) return;
+              if (pos != null) {
+                Navigator.pop(ctx, {
+                  'name': 'Vị trí hiện tại (GPS)',
+                  'lat': pos.latitude,
+                  'lng': pos.longitude,
+                });
+              } else {
+                Navigator.pop(ctx);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        provider.locationError ??
+                            'Không lấy được GPS hiện tại.',
+                      ),
+                    ),
+                  );
+                }
+              }
+            },
+          ),
           ...AppConstants.presetLocations.map((loc) => ListTile(
                 leading: Container(
                   padding: const EdgeInsets.all(8),

@@ -159,9 +159,12 @@
       Đang lấy địa chỉ mạng LAN...
     </div>
 
-    <div class="section-title" style="display:flex;justify-content:space-between;align-items:center;">
+    <div class="section-title" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
       <span>Xe đang hoạt động</span>
-      <button onclick="clearStale()" style="border:none;background:#e8f3e9;color:#173b2c;font-size:11px;font-weight:700;padding:4px 8px;border-radius:7px;cursor:pointer;">Dọn xe cũ</button>
+      <div style="display:flex;gap:6px;">
+        <button onclick="fitAllVehicles()" style="border:none;background:#e0f2fe;color:#0369a1;font-size:11px;font-weight:700;padding:4px 8px;border-radius:7px;cursor:pointer;">Hiện hết xe</button>
+        <button onclick="clearStale()" style="border:none;background:#e8f3e9;color:#173b2c;font-size:11px;font-weight:700;padding:4px 8px;border-radius:7px;cursor:pointer;">Dọn xe cũ</button>
+      </div>
     </div>
     <div id="vehicleList" style="display:flex;flex-direction:column;gap:8px;"></div>
 
@@ -239,8 +242,9 @@
         Math.abs(Number(v.latitude) - 37.4219983) < 0.2 &&
         Math.abs(Number(v.longitude) + 122.084) < 0.2;
       const vehicles = (data.liveVehicles || []).filter((v) => !isEmulatorUs(v));
+      const runningCount = vehicles.filter((v) => v.status === 'in_progress').length;
       document.getElementById('activeCount').textContent =
-        String(vehicles.length).padStart(2, '0') + ' xe';
+        String(runningCount).padStart(2, '0') + ' xe đang chạy';
       document.getElementById('lastUpdate').textContent =
         'Cập nhật lúc ' + new Date().toLocaleTimeString('vi-VN');
 
@@ -352,19 +356,21 @@
         listEl.innerHTML = '<div class="meta">Chưa có xe nào phát GPS. Mở app trên điện thoại -> bấm GPS thật hoặc Mô phỏng chạy!</div>';
       }
 
-      for (const v of vehicles) {
+      const trailColors = ['#16a34a', '#0284c7', '#ea580c', '#9333ea', '#db2777'];
+      for (let idx = 0; idx < vehicles.length; idx++) {
+        const v = vehicles[idx];
+        const color = trailColors[idx % trailColors.length];
         const tracks = (data.tracksByTrip || {})[v.trip_code] || [];
         if (tracks.length >= 2 && selectedTripCode !== v.trip_code) {
-          L.polyline(tracks.map(p => [p.latitude, p.longitude]), {
-            color: '#285a3d',
-            weight: 5
-          }).addTo(layers);
+          const latLngs = tracks.map(p => [p.latitude, p.longitude]);
+          L.polyline(latLngs, { color: '#ffffff', weight: 8, opacity: 0.92 }).addTo(layers);
+          L.polyline(latLngs, { color, weight: 5, opacity: 0.96 }).addTo(layers);
         }
 
         const icon = L.divIcon({
           className: '',
-          html: `<div class="truck-label">🚚 ${v.vehicle_plate}</div>`,
-          iconAnchor: [45, 14]
+          html: `<div class="truck-label" style="border-color:${color};">🚚 ${v.vehicle_plate} · #${v.trip_code}</div>`,
+          iconAnchor: [55, 14]
         });
         const marker = L.marker([v.latitude, v.longitude], { icon }).addTo(layers);
         marker.bindPopup(
@@ -375,18 +381,25 @@
            Xăng: ${vnd(v.actual_fuel_cost_vnd)} · BOT: ${vnd(v.total_toll_fee_vnd)}`
         );
 
-        if (!hasCenteredOnce && !selectedTripCode) {
-          map.setView([v.latitude, v.longitude], 12);
-          hasCenteredOnce = true;
-        }
+        const statusLabel =
+          v.status === 'completed'
+            ? '✔ Hoàn thành'
+            : v.status === 'cancelled'
+              ? 'Đã hủy'
+              : v.status === 'paused'
+                ? '⏸ Tạm dừng'
+                : '● Đang chạy';
+        const statusClass =
+          v.status === 'in_progress' ? 'badge' : 'badge badge-amber';
 
         const card = document.createElement('div');
         card.className = 'card' + (selectedTripCode === v.trip_code ? ' active' : '');
+        card.style.borderLeft = `4px solid ${color}`;
         card.onclick = () => selectTrip(v.trip_code);
         card.innerHTML = `
           <div class="card-row">
             <span class="plate">${v.vehicle_plate} · #${v.trip_code}</span>
-            <span class="badge">${v.status === 'completed' ? 'Hoàn thành' : 'Đang chạy'}</span>
+            <span class="${statusClass}">${statusLabel}</span>
           </div>
           <div class="meta">
             Tài xế: <b>${v.driver_name || '-'}</b> · ${Number(v.speed_kmh || 0).toFixed(0)} km/h<br/>
@@ -395,6 +408,18 @@
           </div>
         `;
         listEl.appendChild(card);
+      }
+
+      if (!hasCenteredOnce && !selectedTripCode && vehicles.length > 0) {
+        if (vehicles.length >= 2) {
+          map.fitBounds(
+            L.latLngBounds(vehicles.map(x => [x.latitude, x.longitude])),
+            { padding: [55, 55], maxZoom: 13 }
+          );
+        } else {
+          map.setView([vehicles[0].latitude, vehicles[0].longitude], 12);
+        }
+        hasCenteredOnce = true;
       }
 
       const tripEl = document.getElementById('tripList');
@@ -465,6 +490,20 @@
       } catch (e) {
         document.getElementById('statusPill').textContent = '● Mất kết nối API';
       }
+    }
+
+    function fitAllVehicles() {
+      selectedTripCode = null;
+      if (!lastData) return;
+      const pts = (lastData.liveVehicles || [])
+        .filter((v) => !(Math.abs(Number(v.latitude) - 37.4219983) < 0.2 && Math.abs(Number(v.longitude) + 122.084) < 0.2))
+        .map((v) => [v.latitude, v.longitude]);
+      if (pts.length >= 2) {
+        map.fitBounds(L.latLngBounds(pts), { padding: [55, 55], maxZoom: 13 });
+      } else if (pts.length === 1) {
+        map.setView(pts[0], 13);
+      }
+      renderSnapshot(lastData, false);
     }
 
     async function clearStale() {

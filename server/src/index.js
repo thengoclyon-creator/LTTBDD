@@ -168,6 +168,7 @@ app.post('/api/tracking/point', async (req, res) => {
          ON DUPLICATE KEY UPDATE
           status = VALUES(status),
           waypoints_json = VALUES(waypoints_json),
+          planned_polyline_json = COALESCE(VALUES(planned_polyline_json), planned_polyline_json),
           actual_distance_km = VALUES(actual_distance_km),
           actual_fuel_cost_vnd = VALUES(actual_fuel_cost_vnd),
           total_toll_fee_vnd = VALUES(total_toll_fee_vnd)`,

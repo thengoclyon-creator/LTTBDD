@@ -118,6 +118,19 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
 
   MapController get _controller => widget.mapController ?? _internalController;
 
+  static const List<Color> _remotePalette = [
+    Color(0xFF0284C7),
+    Color(0xFFEA580C),
+    Color(0xFF9333EA),
+    Color(0xFF0D9488),
+  ];
+
+  Color _remoteColorForTrip(String tripCode) {
+    final idx = widget.remoteVehicles.indexWhere((v) => v.tripCode == tripCode);
+    if (idx >= 0) return _remotePalette[idx % _remotePalette.length];
+    return _remotePalette[tripCode.hashCode.abs() % _remotePalette.length];
+  }
+
   @override
   void initState() {
     super.initState();
@@ -275,18 +288,18 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
                     strokeWidth: 5.4,
                   ),
                 ],
-                ...widget.remoteTracks.values
-                    .where((pts) => pts.length >= 2)
+                ...widget.remoteTracks.entries
+                    .where((entry) => entry.value.length >= 2)
                     .expand(
-                      (pts) => [
+                      (entry) => [
                         Polyline(
-                          points: pts,
+                          points: entry.value,
                           color: Colors.white,
                           strokeWidth: 7.6,
                         ),
                         Polyline(
-                          points: pts,
-                          color: const Color(0xFF0EA5E9),
+                          points: entry.value,
+                          color: _remoteColorForTrip(entry.key),
                           strokeWidth: 4.8,
                         ),
                       ],
@@ -386,8 +399,9 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
 
                 // Các xe đồng bộ trực tuyến từ MySQL (tài xế khác)
                 ...widget.remoteVehicles.map((rv) {
-                  const rvWidth = 170.0;
+                  const rvWidth = 178.0;
                   const rvHeight = 36.0;
+                  final rvColor = _remoteColorForTrip(rv.tripCode);
                   return Marker(
                     point: rv.position,
                     width: rvWidth,
@@ -406,7 +420,7 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
                           width: 28,
                           height: 28,
                           decoration: BoxDecoration(
-                            color: const Color(0xFF0284C7),
+                            color: rvColor,
                             shape: BoxShape.circle,
                             border: Border.all(color: Colors.white, width: 2.2),
                             boxShadow: const [
@@ -424,10 +438,11 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 7, vertical: 4),
                           decoration: BoxDecoration(
-                            color: const Color(0xFF0369A1),
+                            color: rvColor,
                             borderRadius: BorderRadius.circular(8),
                             border: Border.all(
-                                color: const Color(0xFFBAE6FD), width: 1),
+                                color: Colors.white.withValues(alpha: 0.75),
+                                width: 1),
                           ),
                           child: Text(
                             '${rv.vehiclePlate} · ${rv.speedKmh.toStringAsFixed(0)} km/h',

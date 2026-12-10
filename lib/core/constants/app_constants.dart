@@ -9,8 +9,8 @@ class AppConstants {
   static const String osrmBaseUrl = 'https://router.project-osrm.org';
   static const String osrmMirrorBaseUrl =
       'https://routing.openstreetmap.de/routed-car';
-  static const String defaultApiBaseUrl = 'http://192.168.1.174:3000';
-  static const double maxAcceptableGpsAccuracyMeters = 45.0;
+  static const String defaultApiBaseUrl = 'http://192.168.0.148:3000';
+  static const double maxAcceptableGpsAccuracyMeters = 120.0;
   static const double maxDistanceFromRouteKm = 120.0;
   static const LatLng emulatorDefaultGps = LatLng(37.4219983, -122.084);
 

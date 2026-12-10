@@ -11,6 +11,7 @@ import '../models/trip.dart';
 import '../models/trip_toll_log.dart';
 import '../models/trip_track_point.dart';
 import '../models/vehicle.dart';
+import '../models/waypoint.dart';
 import '../services/cost_calculator_service.dart';
 import '../services/location_service.dart';
 import '../services/routing_service.dart';
@@ -677,7 +678,79 @@ class FleetProvider extends ChangeNotifier {
       await startTrip(trip);
     }
 
-    final hydrated = await ensureRealRoadPolyline(trip);
+    var current = _trips.firstWhere((t) => t.id == trip.id, orElse: () => trip);
+    if (initialPos != null && current.waypoints.isNotEmpty) {
+      final alreadyFromHere =
+          current.waypoints.first.name == 'Vị trí xuất phát (GPS)' &&
+              locationService.distanceMeters(
+                      current.waypoints.first.latLng, initialPos) <=
+                  500;
+      if (!alreadyFromHere) {
+        final startWp = Waypoint(
+          name: 'Vị trí xuất phát (GPS)',
+          latitude: initialPos.latitude,
+          longitude: initialPos.longitude,
+          isCompleted: true,
+        );
+        final destinations = current.waypoints.length >= 2
+            ? current.waypoints.sublist(1)
+            : current.waypoints;
+        final updatedWaypoints = <Waypoint>[
+          startWp,
+          ...destinations.map((w) => w.copyWith(isCompleted: false)),
+        ];
+        final opt = await routingService
+            .optimizeDeliveryRoute(
+              waypoints: updatedWaypoints,
+              allTollStations: _tollStations,
+            )
+            .timeout(
+              const Duration(seconds: 6),
+              onTimeout: () {
+                final fallback =
+                    routingService.offlineFallbackRoute(updatedWaypoints);
+                return RouteOptimizationResult(
+                  originalOrder: updatedWaypoints,
+                  optimizedOrder: updatedWaypoints,
+                  originalRoute: fallback,
+                  optimizedRoute: fallback,
+                  originalTolls: const [],
+                  optimizedTolls: const [],
+                );
+              },
+            );
+        final vehicle = getVehicleById(current.vehicleId);
+        final driver = getDriverById(current.driverId);
+        final fuelVnd = CostCalculatorService.calculateFuelCost(
+          distanceKm: opt.optimizedRoute.distanceKm,
+          consumptionPer100Km: vehicle?.fuelConsumptionPer100Km ?? 9.0,
+          fuelPricePerLiter: current.fuelPricePerLiter,
+        ).fuelCostVnd;
+
+        current = current.copyWith(
+          waypoints: opt.optimizedOrder,
+          plannedPolyline: opt.optimizedRoute.polyline,
+          plannedDistanceKm: opt.optimizedRoute.distanceKm,
+          estimatedDurationMin: opt.optimizedRoute.durationMinutes,
+          estimatedFuelCostVnd: fuelVnd,
+          actualDistanceKm: 0,
+          actualFuelCostVnd: 0,
+        );
+        await _db.updateTrip(current);
+        await _db.clearTrackPoints(current.id!);
+        final idx = _trips.indexWhere((t) => t.id == current.id);
+        if (idx != -1) {
+          _trips[idx] = current;
+        }
+        unawaited(syncService.pushTrip(
+          trip: current,
+          vehiclePlate: vehicle?.plateNumber ?? 'UNKNOWN',
+          driverName: driver?.fullName ?? '',
+        ));
+      }
+    }
+
+    final hydrated = await ensureRealRoadPolyline(current);
     final tripId = hydrated.id!;
     _gpsTrackingTripId = tripId;
     _focusedTrackingTripId = tripId;
