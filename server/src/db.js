@@ -124,8 +124,8 @@ async function ensureSchema() {
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS vehicle_live_locations (
-      vehicle_plate VARCHAR(32) PRIMARY KEY,
-      trip_code VARCHAR(32) NOT NULL,
+      trip_code VARCHAR(32) PRIMARY KEY,
+      vehicle_plate VARCHAR(32) NOT NULL,
       driver_name VARCHAR(120) NOT NULL,
       latitude DOUBLE NOT NULL,
       longitude DOUBLE NOT NULL,
@@ -134,9 +134,20 @@ async function ensureSchema() {
       actual_fuel_cost_vnd DOUBLE NOT NULL DEFAULT 0,
       total_toll_fee_vnd DOUBLE NOT NULL DEFAULT 0,
       status VARCHAR(32) NOT NULL DEFAULT 'in_progress',
-      updated_at DATETIME NOT NULL
+      updated_at DATETIME NOT NULL,
+      INDEX idx_vll_plate (vehicle_plate)
     ) ENGINE=InnoDB
   `);
+
+  // Migrate bảng cũ nếu khóa chính đang là vehicle_plate (tránh xe sau ghi đè xe trước)
+  const [pkCols] = await pool.query(
+    `SHOW KEYS FROM vehicle_live_locations WHERE Key_name = 'PRIMARY'`
+  );
+  if (pkCols.length === 1 && pkCols[0].Column_name === 'vehicle_plate') {
+    await pool.query(
+      `ALTER TABLE vehicle_live_locations DROP PRIMARY KEY, ADD PRIMARY KEY (trip_code)`
+    );
+  }
 
   return pool;
 }

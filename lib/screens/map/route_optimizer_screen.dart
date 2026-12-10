@@ -6,6 +6,8 @@ import 'package:provider/provider.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
+import '../../models/driver.dart';
+import '../../models/toll_station.dart';
 import '../../models/trip.dart';
 import '../../models/vehicle.dart';
 import '../../models/waypoint.dart';
@@ -70,7 +72,12 @@ class _RouteOptimizerScreenState extends State<RouteOptimizerScreen> {
         }
       }
       if (_selectedVehicleId == null && provider.vehicles.isNotEmpty) {
-        _selectedVehicleId = provider.vehicles.first.id;
+        _selectedVehicleId = provider.vehicles
+            .firstWhere(
+              (v) => v.status == VehicleStatus.available,
+              orElse: () => provider.vehicles.first,
+            )
+            .id;
       }
       _runOptimization();
     });
@@ -122,45 +129,211 @@ class _RouteOptimizerScreenState extends State<RouteOptimizerScreen> {
     if (widget.tripId != null) {
       final idx = provider.trips.indexWhere((t) => t.id == widget.tripId);
       if (idx != -1) {
-        final trip = provider.trips[idx];
-        final vehicle = provider.getVehicleById(trip.vehicleId);
-        final tollVnd = CostCalculatorService.calculateTotalTollFee(
-          stations: chosenTolls,
-          vehicleTollMultiplier: vehicle?.tollMultiplier ?? 1.0,
-        );
-        final fuelVnd = CostCalculatorService.calculateFuelCost(
-          distanceKm: chosenRoute.distanceKm,
-          consumptionPer100Km: vehicle?.fuelConsumptionPer100Km ?? 9.0,
-          fuelPricePerLiter: trip.fuelPricePerLiter,
-        ).fuelCostVnd;
-
-        await provider.saveTrip(
-          trip.copyWith(
-            waypoints: chosenOrder,
-            plannedPolyline: chosenRoute.polyline,
-            plannedDistanceKm: chosenRoute.distanceKm,
-            estimatedDurationMin: chosenRoute.durationMinutes,
-            estimatedFuelCostVnd: fuelVnd,
-            totalTollFeeVnd: tollVnd,
-          ),
-        );
-        if (!mounted) return;
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (_) => ActiveTripScreen(tripId: trip.id!),
-          ),
+        await _applyToExistingTrip(
+          provider,
+          provider.trips[idx],
+          chosenOrder,
+          chosenRoute,
+          chosenTolls,
         );
         return;
       }
     }
 
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          'Đã chọn ${_preferAlternative ? "Tuyến B" : "Tuyến A"} (${AppFormatters.km(chosenRoute.distanceKm)}) cho tài xế.',
+    final editableTrips = provider.trips
+        .where((t) =>
+            t.status == TripStatus.scheduled ||
+            t.status == TripStatus.inProgress)
+        .toList();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Áp dụng ${_preferAlternative ? "Tuyến B" : "Tuyến A"} (${AppFormatters.km(chosenRoute.distanceKm)})',
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: AppTheme.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Chọn chuyến để gán lộ trình này hoặc tạo chuyến mới rồi mở mô phỏng chạy ngay:',
+                style: TextStyle(fontSize: 12.5, color: AppTheme.textMuted),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: () async {
+                    Navigator.pop(ctx);
+                    await _createNewTripAndOpen(
+                      provider,
+                      chosenOrder,
+                      chosenRoute,
+                      chosenTolls,
+                    );
+                  },
+                  icon: const Icon(Icons.add_road_rounded),
+                  label: const Text('Tạo chuyến mới theo lộ trình này'),
+                ),
+              ),
+              if (editableTrips.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                const Text(
+                  'Hoặc ghi đè vào chuyến đang có:',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: AppTheme.textMuted,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                ...editableTrips.take(3).map(
+                      (t) => ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.local_shipping_outlined,
+                            color: AppTheme.forestDark),
+                        title: Text('#${t.code} · ${t.title}',
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                        subtitle: Text(t.status.label),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () async {
+                          Navigator.pop(ctx);
+                          await _applyToExistingTrip(
+                            provider,
+                            t,
+                            chosenOrder,
+                            chosenRoute,
+                            chosenTolls,
+                          );
+                        },
+                      ),
+                    ),
+              ],
+            ],
+          ),
         ),
+      ),
+    );
+  }
+
+  Future<void> _applyToExistingTrip(
+    FleetProvider provider,
+    Trip trip,
+    List<Waypoint> chosenOrder,
+    RouteCalculationResult chosenRoute,
+    List<TollStation> chosenTolls,
+  ) async {
+    if (provider.isTripTracked(trip.id)) {
+      await provider.stopTracking(trip.id);
+    }
+    if (trip.id != null) {
+      await provider.clearTripTracks(trip.id!);
+    }
+    final vehicle = provider.getVehicleById(trip.vehicleId);
+    final tollVnd = CostCalculatorService.calculateTotalTollFee(
+      stations: chosenTolls,
+      vehicleTollMultiplier: vehicle?.tollMultiplier ?? 1.0,
+    );
+    final fuelVnd = CostCalculatorService.calculateFuelCost(
+      distanceKm: chosenRoute.distanceKm,
+      consumptionPer100Km: vehicle?.fuelConsumptionPer100Km ?? 9.0,
+      fuelPricePerLiter: trip.fuelPricePerLiter,
+    ).fuelCostVnd;
+
+    final freshWaypoints =
+        chosenOrder.map((w) => w.copyWith(isCompleted: false)).toList();
+
+    await provider.saveTrip(
+      trip.copyWith(
+        waypoints: freshWaypoints,
+        plannedPolyline: chosenRoute.polyline,
+        plannedDistanceKm: chosenRoute.distanceKm,
+        estimatedDurationMin: chosenRoute.durationMinutes,
+        estimatedFuelCostVnd: fuelVnd,
+        actualDistanceKm: 0,
+        actualFuelCostVnd: 0,
+        totalTollFeeVnd: tollVnd,
+      ),
+    );
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ActiveTripScreen(tripId: trip.id!),
+      ),
+    );
+  }
+
+  Future<void> _createNewTripAndOpen(
+    FleetProvider provider,
+    List<Waypoint> chosenOrder,
+    RouteCalculationResult chosenRoute,
+    List<TollStation> chosenTolls,
+  ) async {
+    if (provider.vehicles.isEmpty || provider.drivers.isEmpty) return;
+    final vehicle = _selectedVehicleId != null
+        ? (provider.getVehicleById(_selectedVehicleId!) ??
+            provider.vehicles.first)
+        : provider.vehicles.first;
+    final driver = provider.drivers.firstWhere(
+      (d) =>
+          d.status == DriverStatus.available &&
+          d.defaultVehicleId == vehicle.id,
+      orElse: () => provider.drivers.firstWhere(
+        (d) => d.status == DriverStatus.available,
+        orElse: () => provider.drivers.first,
+      ),
+    );
+    final fuelPrice =
+        CostCalculatorService.defaultPriceForFuelType(vehicle.fuelType);
+    final tollVnd = CostCalculatorService.calculateTotalTollFee(
+      stations: chosenTolls,
+      vehicleTollMultiplier: vehicle.tollMultiplier,
+    );
+    final fuelVnd = CostCalculatorService.calculateFuelCost(
+      distanceKm: chosenRoute.distanceKm,
+      consumptionPer100Km: vehicle.fuelConsumptionPer100Km,
+      fuelPricePerLiter: fuelPrice,
+    ).fuelCostVnd;
+
+    final code = provider.generateNextTripCode();
+    final freshWaypoints =
+        chosenOrder.map((w) => w.copyWith(isCompleted: false)).toList();
+    final newTrip = Trip(
+      code: code,
+      title:
+          '${freshWaypoints.first.name.split(',').first} → ${freshWaypoints.last.name.split(',').first}',
+      vehicleId: vehicle.id!,
+      driverId: driver.id!,
+      scheduledAt: DateTime.now(),
+      waypoints: freshWaypoints,
+      plannedPolyline: chosenRoute.polyline,
+      plannedDistanceKm: chosenRoute.distanceKm,
+      estimatedDurationMin: chosenRoute.durationMinutes,
+      fuelPricePerLiter: fuelPrice,
+      estimatedFuelCostVnd: fuelVnd,
+      totalTollFeeVnd: tollVnd,
+    );
+    final newId = await provider.saveTrip(newTrip);
+    if (!mounted) return;
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ActiveTripScreen(tripId: newId),
       ),
     );
   }

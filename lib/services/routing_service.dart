@@ -81,7 +81,7 @@ class RoutingService {
       try {
         final response = await _client
             .get(uri, headers: {'User-Agent': AppConstants.userAgentPackageName})
-            .timeout(const Duration(seconds: 9));
+            .timeout(const Duration(seconds: 5));
 
         if (response.statusCode == 200) {
           final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -113,29 +113,30 @@ class RoutingService {
       }
     }
 
-    return _offlineFallbackRoute(waypoints);
+    return offlineFallbackRoute(waypoints);
   }
 
   /// Khớp chuỗi tọa độ vết GPS thực tế vào mặt đường thật trên OpenStreetMap
   /// bằng OSRM Map Matching (/match/v1/driving) để tránh đường vẽ cắt ngang nhà dân.
   Future<List<LatLng>> snapTrackToRoad(List<LatLng> rawTrack) async {
-    if (rawTrack.length < 2) return rawTrack;
+    final cleanedTrack = _keepLargestContiguousCluster(rawTrack);
+    if (cleanedTrack.length < 2) return cleanedTrack;
 
     // Lọc bớt các điểm quá sát nhau (< 15m) và giới hạn tối đa 60 điểm mỗi request
-    final sampled = <LatLng>[rawTrack.first];
-    for (var i = 1; i < rawTrack.length - 1; i++) {
-      if (_distance.as(LengthUnit.Meter, sampled.last, rawTrack[i]) >= 15) {
-        sampled.add(rawTrack[i]);
+    final sampled = <LatLng>[cleanedTrack.first];
+    for (var i = 1; i < cleanedTrack.length - 1; i++) {
+      if (_distance.as(LengthUnit.Meter, sampled.last, cleanedTrack[i]) >= 15) {
+        sampled.add(cleanedTrack[i]);
       }
     }
-    if (sampled.last != rawTrack.last) {
-      sampled.add(rawTrack.last);
+    if (sampled.last != cleanedTrack.last) {
+      sampled.add(cleanedTrack.last);
     }
 
     final limited = sampled.length > 60
         ? _evenlySample(sampled, 60)
         : sampled;
-    if (limited.length < 2) return rawTrack;
+    if (limited.length < 2) return cleanedTrack;
 
     final coords =
         limited.map((p) => '${p.longitude},${p.latitude}').join(';');
@@ -192,7 +193,31 @@ class RoutingService {
       }
     }
 
-    return rawTrack;
+    return cleanedTrack;
+  }
+
+  /// Loại bỏ các điểm nhảy bất thường (> 50 km liên tiếp) và giữ lại cụm lộ trình chính
+  List<LatLng> _keepLargestContiguousCluster(List<LatLng> points) {
+    if (points.length < 2) return points;
+    final clusters = <List<LatLng>>[
+      [points.first],
+    ];
+    for (var i = 1; i < points.length; i++) {
+      final prev = clusters.last.last;
+      final distKm = _distance.as(LengthUnit.Kilometer, prev, points[i]);
+      if (distKm > 50.0) {
+        clusters.add([points[i]]);
+      } else {
+        clusters.last.add(points[i]);
+      }
+    }
+    var best = clusters.first;
+    for (final c in clusters.skip(1)) {
+      if (c.length >= best.length) {
+        best = c;
+      }
+    }
+    return best;
   }
 
   List<LatLng> _evenlySample(List<LatLng> points, int maxCount) {
@@ -321,7 +346,7 @@ class RoutingService {
       try {
         final response = await _client
             .get(uri, headers: {'User-Agent': AppConstants.userAgentPackageName})
-            .timeout(const Duration(seconds: 9));
+            .timeout(const Duration(seconds: 5));
         if (response.statusCode != 200) continue;
 
         final data = jsonDecode(response.body) as Map<String, dynamic>;
@@ -405,7 +430,7 @@ class RoutingService {
     return matched.map((e) => e.station).toList();
   }
 
-  RouteCalculationResult _offlineFallbackRoute(List<Waypoint> waypoints) {
+  RouteCalculationResult offlineFallbackRoute(List<Waypoint> waypoints) {
     final points = waypoints.map((w) => w.latLng).toList();
     final roadDistanceKm = _totalAirDistanceKm(waypoints) * 1.25;
     final durationMin = (roadDistanceKm / 42.0) * 60.0;

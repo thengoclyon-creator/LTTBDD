@@ -42,14 +42,33 @@ class LocationService {
       final pos = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.bestForNavigation,
-          timeLimit: Duration(seconds: 10),
+          timeLimit: Duration(seconds: 8),
         ),
       );
       return LocationResult(position: LatLng(pos.latitude, pos.longitude));
-    } catch (e) {
-      return LocationResult(
-        errorMessage: 'Không thể lấy tọa độ GPS hiện tại: $e',
-      );
+    } catch (_) {
+      try {
+        // Fallback sang Wi-Fi / mạng di động khi đứng trong nhà
+        final coarse = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.medium,
+            timeLimit: Duration(seconds: 6),
+          ),
+        );
+        return LocationResult(
+          position: LatLng(coarse.latitude, coarse.longitude),
+        );
+      } catch (e) {
+        final last = await Geolocator.getLastKnownPosition();
+        if (last != null) {
+          return LocationResult(
+            position: LatLng(last.latitude, last.longitude),
+          );
+        }
+        return LocationResult(
+          errorMessage: 'Không thể lấy tọa độ GPS hiện tại: $e',
+        );
+      }
     }
   }
 

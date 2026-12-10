@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -6,6 +8,7 @@ import '../core/constants/app_constants.dart';
 import '../core/theme/app_theme.dart';
 import '../models/toll_station.dart';
 import '../models/waypoint.dart';
+import '../services/sync_service.dart';
 
 class OsmRouteMap extends StatefulWidget {
   final List<Waypoint> waypoints;
@@ -16,10 +19,13 @@ class OsmRouteMap extends StatefulWidget {
   final Set<int> highlightedTollIds;
   final LatLng? currentPosition;
   final String? activeVehiclePlate;
+  final List<RemoteLiveVehicle> remoteVehicles;
+  final Map<String, List<LatLng>> remoteTracks;
   final void Function(LatLng)? onMapTap;
   final MapController? mapController;
   final double initialZoom;
   final bool showZoomControls;
+  final bool followCurrentPosition;
   final String? topRightBadge;
   final String? bottomLeftBadge;
 
@@ -33,13 +39,72 @@ class OsmRouteMap extends StatefulWidget {
     this.highlightedTollIds = const {},
     this.currentPosition,
     this.activeVehiclePlate,
+    this.remoteVehicles = const [],
+    this.remoteTracks = const {},
     this.onMapTap,
     this.mapController,
     this.initialZoom = 11.0,
     this.showZoomControls = true,
+    this.followCurrentPosition = false,
     this.topRightBadge,
     this.bottomLeftBadge,
   });
+
+  /// Tính góc hướng di chuyển (radian theo chiều kim đồng hồ từ hướng Bắc = 0)
+  /// dựa trên vết GPS đang chạy hoặc tuyến đường chỉ định.
+  static double? computeHeadingRadians({
+    required LatLng? currentPosition,
+    List<LatLng> trackedPolyline = const [],
+    List<LatLng> plannedPolyline = const [],
+    List<Waypoint> waypoints = const [],
+  }) {
+    if (currentPosition == null) return null;
+    const distance = Distance();
+
+    // 1. Ưu tiên hướng của đoạn cuối trên vết GPS thực tế / mô phỏng
+    if (trackedPolyline.length >= 2) {
+      final tail = trackedPolyline.last;
+      for (var i = trackedPolyline.length - 2; i >= 0; i--) {
+        if (distance.as(LengthUnit.Meter, trackedPolyline[i], tail) >= 3.0) {
+          return distance.bearing(trackedPolyline[i], tail) * math.pi / 180.0;
+        }
+      }
+    }
+
+    // 2. Nếu chưa có vết di chuyển, bám hướng đoạn tuyến chỉ định gần xe nhất
+    if (plannedPolyline.length >= 2) {
+      var bestDist = double.infinity;
+      double? bestBearingDeg;
+      for (var i = 0; i < plannedPolyline.length - 1; i++) {
+        final a = plannedPolyline[i];
+        final b = plannedPolyline[i + 1];
+        if (distance.as(LengthUnit.Meter, a, b) < 3.0) continue;
+        final mid = LatLng(
+          (a.latitude + b.latitude) / 2,
+          (a.longitude + b.longitude) / 2,
+        );
+        final d = distance.as(LengthUnit.Meter, currentPosition, mid);
+        if (d < bestDist) {
+          bestDist = d;
+          bestBearingDeg = distance.bearing(a, b);
+        }
+      }
+      if (bestBearingDeg != null) {
+        return bestBearingDeg * math.pi / 180.0;
+      }
+    }
+
+    // 3. Fallback theo hướng từ điểm xuất phát đến điểm tiếp theo
+    if (waypoints.length >= 2 &&
+        distance.as(LengthUnit.Meter, waypoints[0].latLng, waypoints[1].latLng) >=
+            3.0) {
+      return distance.bearing(waypoints[0].latLng, waypoints[1].latLng) *
+          math.pi /
+          180.0;
+    }
+
+    return null;
+  }
 
   @override
   State<OsmRouteMap> createState() => _OsmRouteMapState();
@@ -48,6 +113,8 @@ class OsmRouteMap extends StatefulWidget {
 class _OsmRouteMapState extends State<OsmRouteMap> {
   late final MapController _internalController;
   double _currentZoom = 11.0;
+  bool _userPannedAway = false;
+  double _lastHeadingRad = 0.0;
 
   MapController get _controller => widget.mapController ?? _internalController;
 
@@ -56,13 +123,75 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
     super.initState();
     _internalController = MapController();
     _currentZoom = widget.initialZoom;
+    _updateHeading();
   }
 
-  LatLng _computeCenter() {
-    if (widget.currentPosition != null) return widget.currentPosition!;
-    if (widget.waypoints.isNotEmpty) return widget.waypoints.first.latLng;
-    if (widget.plannedPolyline.isNotEmpty) return widget.plannedPolyline.first;
+  void _updateHeading() {
+    final computed = OsmRouteMap.computeHeadingRadians(
+      currentPosition: widget.currentPosition,
+      trackedPolyline: widget.trackedPolyline,
+      plannedPolyline: widget.plannedPolyline,
+      waypoints: widget.waypoints,
+    );
+    if (computed != null) {
+      _lastHeadingRad = computed;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant OsmRouteMap oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _updateHeading();
+    final oldStart =
+        oldWidget.waypoints.isNotEmpty ? oldWidget.waypoints.first.latLng : null;
+    final newStart =
+        widget.waypoints.isNotEmpty ? widget.waypoints.first.latLng : null;
+    final tripChanged = oldStart != newStart;
+    final followJustEnabled =
+        widget.followCurrentPosition && !oldWidget.followCurrentPosition;
+    if (tripChanged || followJustEnabled) {
+      _userPannedAway = false;
+    }
+
+    final oldCenter = _centerFrom(oldWidget);
+    final newCenter = _computeCenter();
+    final movedFar = const Distance().as(
+          LengthUnit.Kilometer,
+          oldCenter,
+          newCenter,
+        ) >
+        50.0;
+    final currentMoved = widget.followCurrentPosition &&
+        !_userPannedAway &&
+        widget.currentPosition != null &&
+        widget.currentPosition != oldWidget.currentPosition;
+
+    if (tripChanged || movedFar || followJustEnabled || currentMoved) {
+      final target = currentMoved || followJustEnabled
+          ? (widget.currentPosition ?? newCenter)
+          : newCenter;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _controller.move(target, _currentZoom);
+        }
+      });
+    }
+  }
+
+  LatLng _centerFrom(OsmRouteMap w) {
+    if (w.currentPosition != null) return w.currentPosition!;
+    if (w.waypoints.isNotEmpty) return w.waypoints.first.latLng;
+    if (w.plannedPolyline.isNotEmpty) return w.plannedPolyline.first;
     return AppConstants.defaultMapCenter;
+  }
+
+  LatLng _computeCenter() => _centerFrom(widget);
+
+  void _recenterOnVehicle() {
+    final pos = widget.currentPosition;
+    if (pos == null) return;
+    setState(() => _userPannedAway = false);
+    _controller.move(pos, _currentZoom);
   }
 
   void _zoomBy(double delta) {
@@ -82,8 +211,11 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
             initialZoom: widget.initialZoom,
             maxZoom: 18.5,
             minZoom: 5.0,
-            onPositionChanged: (camera, _) {
+            onPositionChanged: (camera, hasGesture) {
               _currentZoom = camera.zoom;
+              if (hasGesture && widget.followCurrentPosition && !_userPannedAway) {
+                setState(() => _userPannedAway = true);
+              }
             },
             onTap: widget.onMapTap != null
                 ? (_, latLng) => widget.onMapTap!(latLng)
@@ -128,15 +260,37 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
                 if (widget.plannedPolyline.length >= 2)
                   Polyline(
                     points: widget.plannedPolyline,
-                    color: AppTheme.forestDark,
-                    strokeWidth: 4.8,
+                    color: AppTheme.forestDark.withValues(alpha: 0.38),
+                    strokeWidth: 4.4,
                   ),
-                if (widget.trackedPolyline.length >= 2)
+                if (widget.trackedPolyline.length >= 2) ...[
                   Polyline(
                     points: widget.trackedPolyline,
-                    color: const Color(0xFF285A3D),
-                    strokeWidth: 5.2,
+                    color: Colors.white,
+                    strokeWidth: 8.6,
                   ),
+                  Polyline(
+                    points: widget.trackedPolyline,
+                    color: const Color(0xFF16A34A),
+                    strokeWidth: 5.4,
+                  ),
+                ],
+                ...widget.remoteTracks.values
+                    .where((pts) => pts.length >= 2)
+                    .expand(
+                      (pts) => [
+                        Polyline(
+                          points: pts,
+                          color: Colors.white,
+                          strokeWidth: 7.6,
+                        ),
+                        Polyline(
+                          points: pts,
+                          color: const Color(0xFF0EA5E9),
+                          strokeWidth: 4.8,
+                        ),
+                      ],
+                    ),
               ],
             ),
             MarkerLayer(
@@ -230,13 +384,80 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
                   );
                 }),
 
+                // Các xe đồng bộ trực tuyến từ MySQL (tài xế khác)
+                ...widget.remoteVehicles.map((rv) {
+                  const rvWidth = 170.0;
+                  const rvHeight = 36.0;
+                  return Marker(
+                    point: rv.position,
+                    width: rvWidth,
+                    height: rvHeight,
+                    // Đặt tâm icon tròn 28x28 (tại left=14, top=18) khớp đúng tọa độ trên đường
+                    alignment: Marker.computePixelAlignment(
+                      width: rvWidth,
+                      height: rvHeight,
+                      left: 14.0,
+                      top: rvHeight / 2,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0284C7),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 2.2),
+                            boxShadow: const [
+                              BoxShadow(color: Colors.black26, blurRadius: 5),
+                            ],
+                          ),
+                          child: const Icon(
+                            Icons.local_shipping_rounded,
+                            color: Colors.white,
+                            size: 14,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 7, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF0369A1),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                                color: const Color(0xFFBAE6FD), width: 1),
+                          ),
+                          child: Text(
+                            '${rv.vehiclePlate} · ${rv.speedKmh.toStringAsFixed(0)} km/h',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+
                 // Vị trí xe / tài xế hiện tại + nhãn biển số (màn hình 05)
                 if (widget.currentPosition != null)
                   Marker(
                     point: widget.currentPosition!,
-                    width: widget.activeVehiclePlate != null ? 140 : 34,
-                    height: 34,
-                    alignment: Alignment.centerLeft,
+                    width: widget.activeVehiclePlate != null ? 150.0 : 28.0,
+                    height: 34.0,
+                    // Đặt tâm mũi tên tròn 28x28 khớp chính xác vào tọa độ đường đi
+                    alignment: widget.activeVehiclePlate != null
+                        ? Marker.computePixelAlignment(
+                            width: 150.0,
+                            height: 34.0,
+                            left: 14.0,
+                            top: 17.0,
+                          )
+                        : Alignment.center,
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -251,30 +472,38 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
                               BoxShadow(color: Colors.black26, blurRadius: 5),
                             ],
                           ),
-                          child: const Icon(
-                            Icons.navigation_rounded,
-                            color: Colors.white,
-                            size: 14,
+                          child: Transform.rotate(
+                            angle: _lastHeadingRad,
+                            child: const Icon(
+                              Icons.navigation_rounded,
+                              color: Colors.white,
+                              size: 14,
+                            ),
                           ),
                         ),
                         if (widget.activeVehiclePlate != null) ...[
                           const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 8, vertical: 5),
-                            decoration: BoxDecoration(
-                              color: AppTheme.forestDark,
-                              borderRadius: BorderRadius.circular(8),
-                              boxShadow: const [
-                                BoxShadow(color: Colors.black26, blurRadius: 4),
-                              ],
-                            ),
-                            child: Text(
-                              widget.activeVehiclePlate!,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
-                                fontWeight: FontWeight.w700,
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: AppTheme.forestDark,
+                                borderRadius: BorderRadius.circular(8),
+                                boxShadow: const [
+                                  BoxShadow(
+                                      color: Colors.black26, blurRadius: 4),
+                                ],
+                              ),
+                              child: Text(
+                                widget.activeVehiclePlate!,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                           ),
@@ -337,13 +566,38 @@ class _OsmRouteMapState extends State<OsmRouteMap> {
             ),
           ),
 
-        // Nút + / - zoom góc dưới phải (theo màn hình 05)
+        // Nút tâm xe & + / - zoom góc dưới phải (theo màn hình 05)
         if (widget.showZoomControls)
           Positioned(
             bottom: 10,
             right: 10,
             child: Column(
               children: [
+                if (widget.currentPosition != null) ...[
+                  Material(
+                    color: _userPannedAway || !widget.followCurrentPosition
+                        ? Colors.white
+                        : AppTheme.forestDark,
+                    borderRadius: BorderRadius.circular(8),
+                    elevation: 2,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: _recenterOnVehicle,
+                      child: SizedBox(
+                        width: 28,
+                        height: 28,
+                        child: Icon(
+                          Icons.my_location_rounded,
+                          size: 16,
+                          color: _userPannedAway || !widget.followCurrentPosition
+                              ? AppTheme.textPrimary
+                              : Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                ],
                 _MapZoomButton(label: '+', onTap: () => _zoomBy(1.0)),
                 const SizedBox(height: 6),
                 _MapZoomButton(label: '−', onTap: () => _zoomBy(-1.0)),

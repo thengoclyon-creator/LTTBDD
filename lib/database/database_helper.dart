@@ -642,6 +642,26 @@ class DatabaseHelper {
     return db.insert('trip_tracks', point.toMap());
   }
 
+  Future<int> deleteTrackPointsByIds(List<int> ids) async {
+    if (ids.isEmpty) return 0;
+    final db = await database;
+    final placeholders = List.filled(ids.length, '?').join(',');
+    return db.delete(
+      'trip_tracks',
+      where: 'id IN ($placeholders)',
+      whereArgs: ids,
+    );
+  }
+
+  Future<int> clearTrackPoints(int tripId) async {
+    final db = await database;
+    return db.delete(
+      'trip_tracks',
+      where: 'trip_id = ?',
+      whereArgs: [tripId],
+    );
+  }
+
   // ==================== APP SETTINGS ====================
   Future<String?> getSetting(String key) async {
     final db = await database;
