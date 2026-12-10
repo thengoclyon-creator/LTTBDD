@@ -1,0 +1,41 @@
+name: fleet_delivery_app
+description: "Ứng dụng quản lý đội xe, tài xế, lịch trình giao hàng, tối ưu lộ trình OSM, thống kê lộ phí trạm và tính toán chi phí xăng."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+
+  # Bản đồ OpenStreetMap & tọa độ
+  flutter_map: ^8.3.2
+  latlong2: ^0.10.1
+
+  # Định vị GPS & theo dõi vị trí thời gian thực
+  geolocator: ^14.1.2
+
+  # Lưu trữ cơ sở dữ liệu cục bộ SQLite
+  sqflite: ^2.4.6
+  path: ^1.9.1
+
+  # Kết nối mạng gọi OSRM Routing API
+  http: ^1.6.0
+
+  # Quản lý trạng thái
+  provider: ^6.1.5+1
+
+  # Biểu đồ thống kê & định dạng tiền tệ / thời gian
+  fl_chart: ^1.3.2
+  intl: ^0.20.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true
