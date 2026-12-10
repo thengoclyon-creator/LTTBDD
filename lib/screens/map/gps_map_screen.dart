@@ -1,0 +1,481 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/theme/app_theme.dart';
+import '../../core/utils/formatters.dart';
+import '../../models/trip.dart';
+import '../../models/trip_track_point.dart';
+import '../../providers/fleet_provider.dart';
+import '../../widgets/fleet_header.dart';
+import '../../widgets/osm_route_map.dart';
+import '../../widgets/status_badge.dart';
+import 'route_optimizer_screen.dart';
+
+class GpsMapScreen extends StatefulWidget {
+  final int? focusedTripId;
+
+  const GpsMapScreen({super.key, this.focusedTripId});
+
+  @override
+  State<GpsMapScreen> createState() => _GpsMapScreenState();
+}
+
+class _GpsMapScreenState extends State<GpsMapScreen> {
+  int? _selectedTripId;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedTripId = widget.focusedTripId;
+  }
+
+  @override
+  void didUpdateWidget(covariant GpsMapScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.focusedTripId != null &&
+        widget.focusedTripId != oldWidget.focusedTripId) {
+      _selectedTripId = widget.focusedTripId;
+    }
+  }
+
+  Trip? _resolveTrip(FleetProvider provider) {
+    if (provider.trips.isEmpty) return null;
+    if (provider.trackingTripId != null) {
+      final idx =
+          provider.trips.indexWhere((t) => t.id == provider.trackingTripId);
+      if (idx != -1) return provider.trips[idx];
+    }
+    if (_selectedTripId != null) {
+      final idx = provider.trips.indexWhere((t) => t.id == _selectedTripId);
+      if (idx != -1) return provider.trips[idx];
+    }
+    final activeIdx =
+        provider.trips.indexWhere((t) => t.status == TripStatus.inProgress);
+    if (activeIdx != -1) return provider.trips[activeIdx];
+    final schedIdx =
+        provider.trips.indexWhere((t) => t.status == TripStatus.scheduled);
+    if (schedIdx != -1) return provider.trips[schedIdx];
+    return provider.trips.first;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        bottom: false,
+        child: Consumer<FleetProvider>(
+          builder: (context, provider, _) {
+            final trip = _resolveTrip(provider);
+            if (trip == null) {
+              return const Center(
+                child: Text('Chưa có chuyến đi để hiển thị bản đồ GPS.'),
+              );
+            }
+
+            final vehicle = provider.getVehicleById(trip.vehicleId);
+            final tollLogs = provider.getTollLogsForTrip(trip.id!);
+            final isTrackingThis = provider.trackingTripId == trip.id;
+            final trackPoints = isTrackingThis
+                ? provider.activeTrackPoints
+                : const <TripTrackPoint>[];
+            final trackedLatLngs = trackPoints.map((e) => e.latLng).toList();
+            final currentPos = trackedLatLngs.isNotEmpty
+                ? trackedLatLngs.last
+                : (provider.currentDevicePosition ??
+                    (trip.waypoints.isNotEmpty
+                        ? trip.waypoints.first.latLng
+                        : null));
+
+            final passedStationIds =
+                tollLogs.map((e) => e.tollStationId).toSet();
+            final latestLog = tollLogs.isNotEmpty ? tollLogs.first : null;
+
+            return ListView(
+              padding: const EdgeInsets.only(bottom: 24),
+              children: [
+                FleetHeader(
+                  eyebrow: 'THEO DÕI ĐỘI XE',
+                  title: 'Bản đồ GPS',
+                  trailing: provider.trips.length > 1
+                      ? PopupMenuButton<int>(
+                          tooltip: 'Đổi chuyến đang xem',
+                          onSelected: (id) =>
+                              setState(() => _selectedTripId = id),
+                          itemBuilder: (_) => provider.trips
+                              .map((t) => PopupMenuItem(
+                                    value: t.id,
+                                    child: Text('#${t.code} · ${t.title}'),
+                                  ))
+                              .toList(),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '#${trip.code}',
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.textPrimary,
+                                  ),
+                                ),
+                                const Icon(Icons.keyboard_arrow_down_rounded,
+                                    size: 16),
+                              ],
+                            ),
+                          ),
+                        )
+                      : null,
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Thanh trạng thái chuyến & kết nối (giống Figma 05)
+                      Container(
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 8, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: AppTheme.softGreenBg,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Text(
+                                isTrackingThis
+                                    ? (provider.isSimulating
+                                        ? '●  Đang mô phỏng GPS'
+                                        : '●  GPS trực tuyến')
+                                    : '●  ${trip.status.label}',
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppTheme.softGreenText,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              '#${trip.code}  ·  ${AppFormatters.time(DateTime.now())}',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                                color: AppTheme.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 13),
+
+                      // Khung bản đồ OSM cao 314px theo Figma 05
+                      SizedBox(
+                        height: 314,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(18),
+                          child: OsmRouteMap(
+                            waypoints: trip.waypoints,
+                            plannedPolyline: trip.plannedPolyline,
+                            trackedPolyline: trackedLatLngs,
+                            tollStations: provider.tollStations,
+                            highlightedTollIds: passedStationIds,
+                            currentPosition: currentPos,
+                            activeVehiclePlate: vehicle?.plateNumber,
+                            initialZoom: 11.0,
+                            showZoomControls: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+
+                      // Thanh điều khiển GPS & Mô phỏng nhanh cho tài xế
+                      if (trip.status == TripStatus.scheduled ||
+                          trip.status == TripStatus.inProgress)
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          child: Row(
+                            children: [
+                              if (!isTrackingThis) ...[
+                                FilledButton.icon(
+                                  onPressed: () async {
+                                    final err = await provider
+                                        .startRealGpsTracking(trip);
+                                    if (err != null && context.mounted) {
+                                      ScaffoldMessenger.of(context)
+                                          .showSnackBar(
+                                        SnackBar(content: Text(err)),
+                                      );
+                                    }
+                                  },
+                                  icon: const Icon(Icons.gps_fixed, size: 16),
+                                  label: const Text('GPS thật'),
+                                ),
+                                const SizedBox(width: 8),
+                                OutlinedButton.icon(
+                                  onPressed: () =>
+                                      provider.startSimulatedTracking(trip),
+                                  icon: const Icon(Icons.play_arrow_rounded,
+                                      size: 18),
+                                  label: const Text('Mô phỏng chạy'),
+                                ),
+                              ] else ...[
+                                OutlinedButton.icon(
+                                  onPressed: provider.stopTracking,
+                                  icon: const Icon(Icons.pause_rounded,
+                                      size: 18),
+                                  label: Text(
+                                    'Dừng (${trackPoints.length} điểm)',
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(width: 8),
+                              OutlinedButton.icon(
+                                onPressed: () {
+                                  Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => RouteOptimizerScreen(
+                                        tripId: trip.id,
+                                      ),
+                                    ),
+                                  );
+                                },
+                                icon:
+                                    const Icon(Icons.alt_route_rounded, size: 17),
+                                label: const Text('Tối ưu'),
+                              ),
+                              const SizedBox(width: 8),
+                              OutlinedButton.icon(
+                                onPressed: () => provider.completeTrip(trip),
+                                icon: const Icon(Icons.check_circle_outline,
+                                    size: 17),
+                                label: const Text('Hoàn thành'),
+                              ),
+                            ],
+                          ),
+                        ),
+                      const SizedBox(height: 12),
+
+                      // Card Phát hiện qua trạm BOT (giống Figma 05)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(13),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(15),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Expanded(
+                                  child: Text(
+                                    'Phát hiện qua trạm BOT',
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppTheme.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                                StatusBadge(
+                                  label: latestLog != null
+                                      ? 'ĐÃ GHI NHẬN'
+                                      : 'CHƯA QUA TRẠM',
+                                  backgroundColor: latestLog != null
+                                      ? AppTheme.amberBg
+                                      : AppTheme.neutralBg,
+                                  color: latestLog != null
+                                      ? AppTheme.amberText
+                                      : AppTheme.neutralText,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 7),
+                            Text(
+                              latestLog != null
+                                  ? '${AppFormatters.time(latestLog.passedAt)}  ·  ${latestLog.stationName}'
+                                  : 'Tự động phát hiện khi xe vào vùng bán kính 450 m',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w500,
+                                color: AppTheme.textMuted,
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'Lộ phí ghi nhận',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                    color: AppTheme.textPrimary,
+                                  ),
+                                ),
+                                Text(
+                                  AppFormatters.vnd(trip.totalTollFeeVnd),
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppTheme.textPrimary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Card Nhật ký lưu vết GPS (giống Figma 05)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(13),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(15),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'Nhật ký GPS',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppTheme.textPrimary,
+                                  ),
+                                ),
+                                Text(
+                                  '${trip.waypoints.length} mốc hành trình',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.textEyebrow,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            ...trip.waypoints.take(3).map((wp) => Padding(
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          wp.isCompleted
+                                              ? 'Đã qua ${wp.name.split(',').first}'
+                                              : 'Điểm đến: ${wp.name.split(',').first}',
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w500,
+                                            color: AppTheme.textMuted,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      Text(
+                                        wp.isCompleted
+                                            ? 'Hoàn tất'
+                                            : AppFormatters.time(
+                                                trip.scheduledAt),
+                                        style: const TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: AppTheme.textPrimary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                )),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                const Text(
+                                  'Quãng đường thực tế lưu vết',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w500,
+                                    color: AppTheme.textMuted,
+                                  ),
+                                ),
+                                Text(
+                                  AppFormatters.km(trip.actualDistanceKm > 0
+                                      ? trip.actualDistanceKm
+                                      : trip.plannedDistanceKm),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.textPrimary,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+
+                      // Banner chế độ mất mạng (giống Figma 05)
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(11),
+                        decoration: BoxDecoration(
+                          color: AppTheme.softGreenBg,
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                        child: const Row(
+                          children: [
+                            Text(
+                              'Mất mạng? ',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                color: AppTheme.softGreenText,
+                              ),
+                            ),
+                            Expanded(
+                              child: Text(
+                                'Hiển thị vị trí GPS lưu gần nhất trong SQLite.',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w500,
+                                  color: Color(0xFF3C5548),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
